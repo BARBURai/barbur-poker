@@ -14,8 +14,8 @@ import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, Responsi
 import { Trophy, Upload, Users, TrendingUp, Calendar, Plus, X, Check, AlertCircle, Loader2, Download, RefreshCw, Crown, Skull, Flame, Target, HelpCircle, Maximize2, Filter, LayoutDashboard, Table, BarChart3, History, ChevronDown, ChevronLeft, ChevronRight, Lock, LogOut, Quote, Heart, Search, Trash2, MessageSquare, Sparkles, Image as ImageIcon, Camera, UserPlus, UserMinus, Clock, Bell, ClipboardList, MapPin } from 'lucide-react';
 
 // 🔖 גרסה - מוצגת בתחתית האפליקציה
-const APP_VERSION = 'v2.34.04';
-const APP_BUILD_TIME = '06/08/2026 23:30';
+const APP_VERSION = 'v2.34.05';
+const APP_BUILD_TIME = '15/12/2026 00:32';
 const APP_NOTES = '🗺️ Maps + 🚗 Waze - שני כפתורים עם נ"צ מדויק';
 
 
@@ -665,6 +665,48 @@ const isHostingDay = (hostingSchedule, dateStr) => {
 };
 
 // 📅 מחזיר את התאריך של היום לפי שעון ישראל בפורמט YYYY-MM-DD
+// 🗓️ v2.34.05: עונה = שנת התאריך של המפגש (לא הבחירה בבורר העונות)
+// כל ההיסטוריה (667 מפגשים) עומדת בכלל הזה. fallback רק אם התאריך לא תקין.
+const seasonFromDate = (dateStr, fallback) => {
+  const y = Number(String(dateStr || '').slice(0, 4));
+  return (Number.isInteger(y) && y >= 2000 && y <= 2100) ? y : fallback;
+};
+
+// עונה של מפגש קיים: השדה season, ואם חסר - שנת התאריך (במקום 2026 קבוע)
+const getSessionSeason = (s) => s.season || seasonFromDate(s && s.date, 2026);
+
+// 🗓️ v2.34.05: כל ימי שני וחמישי בשנה נתונה, שעוד לא קיימים בלוח (לא נוגע בקיימים)
+// fromDate (אופציונלי, YYYY-MM-DD): לא מוסיף ערבים לפני התאריך הזה
+const buildYearHostingSlots = (year, existingSchedule, fromDate) => {
+  const existing = new Set((existingSchedule || []).map(h => h.date));
+  const out = [];
+  const d = new Date(Date.UTC(year, 0, 1));
+  while (d.getUTCFullYear() === year) {
+    const wd = d.getUTCDay();
+    if (wd === 1 || wd === 4) {
+      const date = d.toISOString().slice(0, 10);
+      if (!existing.has(date) && (!fromDate || date >= fromDate)) {
+        out.push({ date, dayName: wd === 1 ? 'שני' : 'חמישי', host: null, notes: null, address: null });
+      }
+    }
+    d.setUTCDate(d.getUTCDate() + 1);
+  }
+  return out;
+};
+
+// 🗓️ לאיזו שנה כפתור לוח האירוחים מוסיף ערבים. לעולם לא יותר משנה אחת קדימה:
+// - הלוח נגמר לפני השנה הנוכחית -> משלים את השנה הנוכחית (מהיום והלאה), ואם לא נשאר בה אף ערב - השנה הבאה
+// - הלוח נגמר בשנה הנוכחית -> השנה הבאה
+// - הלוח כבר נכנס לשנה הבאה -> משלים אותה (בלי לקפוץ עוד שנה)
+const getHostingTargetYear = (schedule, todayStr) => {
+  const thisYear = seasonFromDate(todayStr, 2026);
+  const lastYear = (schedule || []).reduce((m, h) => Math.max(m, seasonFromDate(h && h.date, 0)), 0);
+  if (lastYear > thisYear) return lastYear;
+  if (lastYear === thisYear) return thisYear + 1;
+  // הלוח מאחור: השנה הנוכחית, אלא אם לא נשאר בה אף שני/חמישי מהיום והלאה
+  return buildYearHostingSlots(thisYear, schedule, todayStr).length > 0 ? thisYear : thisYear + 1;
+};
+
 const getTodayIsrael = () => {
   try {
     // מקבל את התאריך לפי שעון ישראל
@@ -2901,6 +2943,11 @@ const MainLeaderboard = ({ stats, sessions, hiddenPlayers = [], allSessions, isS
             })}
           </tbody>
         </table>
+        {filteredStats.length === 0 && (
+          <div className="px-6 py-8 text-center text-stone-400 text-sm">
+            {totalSessions === 0 ? 'עוד אין משחקים בעונה הזאת. הטבלה תתמלא אחרי הערב הראשון.' : 'אין שחקנים שעומדים בסינון הזה.'}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -2985,7 +3032,7 @@ const AddSessionModal = ({ isOpen, onClose, onSave, players, currentSeason, admi
     const resultsObj = {};
     validResults.forEach(r => { resultsObj[r.name] = (resultsObj[r.name] || 0) + Number(r.amount); });
     const pot = Object.values(resultsObj).filter(v => v > 0).reduce((a, b) => a + b, 0);
-    onSave({ date: sessionDate, season: currentSeason, pot, results: resultsObj, host: host || undefined, addedBy: adminName, addedAt: new Date().toISOString() });
+    onSave({ date: sessionDate, season: seasonFromDate(sessionDate, currentSeason), pot, results: resultsObj, host: host || undefined, addedBy: adminName, addedAt: new Date().toISOString() });
     reset(); onClose();
   };
 
@@ -3144,6 +3191,9 @@ const SessionHistory = ({ sessions, onDelete, isAdmin }) => {
         <div className="text-xs text-stone-500 mt-1">לחץ על מפגש כדי לראות את כל השחקנים</div>
       </div>
       <div className="max-h-[calc(100vh-280px)] overflow-y-auto">
+        {sorted.length === 0 && (
+          <div className="px-6 py-8 text-center text-stone-400 text-sm">עוד אין משחקים בעונה הזאת.</div>
+        )}
         {sorted.map((s, i) => {
           const winners = Object.entries(s.results).filter(([_, v]) => v > 0).sort((a, b) => b[1] - a[1]);
           const losers = Object.entries(s.results).filter(([_, v]) => v < 0).sort((a, b) => a[1] - b[1]);
@@ -3244,6 +3294,12 @@ const QuotesSection = ({ deletedIds, likes, userQuotes, currentUser, players, on
     });
     return Array.from(years).filter(y => !isNaN(y)).sort((a, b) => b - a);
   }, [combinedQuotes]);
+  // 🆕 שנה חדשה בלי ציטוטים עדיין: מציג את השנה האחרונה שיש בה ציטוטים, עד שהמשתמש בוחר שנה בעצמו
+  const quotesYearPickedRef = React.useRef(false);
+  useEffect(() => {
+    if (quotesYearPickedRef.current) return;
+    if (filterYear !== 'all' && allYears.length > 0 && !allYears.includes(filterYear)) setFilterYear(allYears[0]);
+  }, [allYears.join(','), filterYear]);
 
   // ציטוטים מסוננים
   const visibleQuotes = useMemo(() => {
@@ -3337,7 +3393,7 @@ const QuotesSection = ({ deletedIds, likes, userQuotes, currentUser, players, on
             ))}
           </select>
           {/* 🆕 בורר שנה */}
-          <select value={filterYear} onChange={e => setFilterYear(e.target.value === 'all' ? 'all' : parseInt(e.target.value))}
+          <select value={filterYear} onChange={e => { quotesYearPickedRef.current = true; setFilterYear(e.target.value === 'all' ? 'all' : parseInt(e.target.value)); }}
             className="rounded-lg border border-stone-700 bg-stone-900 px-3 py-2 text-sm text-white">
             <option value="all">כל השנים</option>
             {allYears.map(y => (
@@ -5473,7 +5529,7 @@ const HostingSummaryTable = ({ allSessions, players }) => {
 };
 
 // ===== טאב אירוחים מלא =====
-const HostingTab = ({ hostingSchedule, isAdmin, onUpdate, players, addedBy, defaultFilter = 'upcoming', registration, onRegistrationUpdate }) => {
+const HostingTab = ({ hostingSchedule, isAdmin, isSuperAdmin = false, onUpdate, players, addedBy, defaultFilter = 'upcoming', registration, onRegistrationUpdate }) => {
   const [editingDate, setEditingDate] = useState(null);
   const [editHost, setEditHost] = useState('');
   const [editNotes, setEditNotes] = useState('');
@@ -5615,6 +5671,18 @@ const HostingTab = ({ hostingSchedule, isAdmin, onUpdate, players, addedBy, defa
     setNewHost({ date: '', dayName: 'שני', host: '', notes: '', address: '' });
   };
 
+  // 🗓️ v2.34.05: הוספת כל ימי שני וחמישי של השנה הבאה (ריקים, בלי מארח). לא נוגע באירוחים קיימים.
+  const nextScheduleYear = useMemo(() => getHostingTargetYear(hostingSchedule, today), [hostingSchedule, today]);
+  // הכפתור מופיע רק לסופר אדמין, ורק כשצריך: בנובמבר-דצמבר (פתיחת השנה הבאה), או כשהלוח מאחור
+  const showYearButton = isSuperAdmin && (nextScheduleYear <= Number(String(today).slice(0, 4)) || Number(String(today).slice(5, 7)) >= 11);
+  const addYearSlots = () => {
+    if (!showYearButton) return;
+    const slots = buildYearHostingSlots(nextScheduleYear, hostingSchedule, today);
+    if (slots.length === 0) return alert(`כל ימי שני וחמישי של ${nextScheduleYear} כבר בלוח`);
+    if (!confirm(`להוסיף ${slots.length} ערבים ריקים (שני וחמישי) לשנת ${nextScheduleYear}?\nאירוחים קיימים לא ישתנו.`)) return;
+    onUpdate([...hostingSchedule, ...slots]);
+  };
+
   const deleteEntry = (date) => {
     if (!confirm('למחוק את האירוח?')) return;
     onUpdate(hostingSchedule.filter(h => h.date !== date));
@@ -5649,6 +5717,12 @@ const HostingTab = ({ hostingSchedule, isAdmin, onUpdate, players, addedBy, defa
               הכל
             </button>
           </div>
+          {showYearButton && (
+            <button onClick={addYearSlots} title={`הוספת כל ימי שני וחמישי של ${nextScheduleYear} ללוח, ריקים בלי מארח`}
+              className="rounded-lg border border-amber-700 bg-stone-900 hover:bg-stone-800 px-3 py-1.5 text-xs text-amber-200 font-bold">
+              📅 פתיחת {nextScheduleYear}
+            </button>
+          )}
           {isAdmin && (
             <button onClick={() => setShowAddNew(true)}
               className="rounded-lg bg-amber-700 hover:bg-amber-600 px-3 py-1.5 text-sm text-white font-bold flex items-center gap-1">
@@ -6094,13 +6168,13 @@ const HostingWrapper = ({ allSessions, hostingSchedule, players, sortedPlayers, 
 
       {/* תוכן לפי הבחירה */}
       {view === 'upcoming' ? (
-        <HostingTab hostingSchedule={hostingSchedule} isAdmin={isAdmin}
+        <HostingTab hostingSchedule={hostingSchedule} isAdmin={isAdmin} isSuperAdmin={isSuperAdmin}
           onUpdate={onUpdate} players={sortedPlayers} addedBy={adminName} defaultFilter="upcoming"
           registration={registration} onRegistrationUpdate={onRegistrationUpdate} />
       ) : view === 'history' ? (
         <div className="space-y-4">
           <HostingSummaryTable allSessions={allSessions} players={players} />
-          <HostingTab hostingSchedule={hostingSchedule} isAdmin={isAdmin}
+          <HostingTab hostingSchedule={hostingSchedule} isAdmin={isAdmin} isSuperAdmin={isSuperAdmin}
             onUpdate={onUpdate} players={sortedPlayers} addedBy={adminName} defaultFilter="past" />
         </div>
       ) : (
@@ -9484,7 +9558,7 @@ const LiveSessionModal = ({ isOpen, onClose, onSave, players, currentSeason, adm
       : null;
     
     const sessionData = {
-      date: sessionDate, season: currentSeason, pot: totalPot, results,
+      date: sessionDate, season: seasonFromDate(sessionDate, currentSeason), pot: totalPot, results,
       host: host || undefined, addedBy: adminName, addedAt: new Date().toISOString(), liveTracked: true,
       hostingPayment,
       isTestEvening: isTestEvening || undefined, // 🧪 דגל ערב ניסיון
@@ -9549,7 +9623,7 @@ const LiveSessionModal = ({ isOpen, onClose, onSave, players, currentSeason, adm
       : null;
     
     const sessionData = {
-      date: sessionDate, season: currentSeason, pot: totalPot, results,
+      date: sessionDate, season: seasonFromDate(sessionDate, currentSeason), pot: totalPot, results,
       host: host || undefined, addedBy: adminName, addedAt: new Date().toISOString(), liveTracked: true,
       hostingPayment,
       isTestEvening: isTestEvening || undefined, // 🧪 דגל ערב ניסיון
@@ -11642,7 +11716,7 @@ const DashboardCarousel = ({ currentUser, sessions, allSessions, stats, hostingS
     if (!lastSession) return;
     const myProfit = Number(lastSession.results[currentUser]) || 0;
     if (myProfit <= 0) return;
-    const sessionKey = `${lastSession.date}_${lastSession.season || 2026}`;
+    const sessionKey = `${lastSession.date}_${getSessionSeason(lastSession)}`;
     const seenKey = `confetti_seen_${currentUser}_${sessionKey}`;
     try {
       const alreadySeen = window.localStorage.getItem(seenKey);
@@ -11887,8 +11961,8 @@ const TopThreeCarousel = ({ stats }) => {
                 <div className="text-4xl mb-1">{medals[i]}</div>
                 <div className="text-xs text-amber-200/80 font-bold uppercase tracking-wider mb-1">מקום {i + 1}</div>
                 <div className="text-3xl md:text-4xl font-extrabold text-stone-100 leading-none mb-1">{p.name}</div>
-                <div className="text-2xl md:text-3xl font-extrabold text-emerald-400 tabular-nums drop-shadow-lg">
-                  +{p.total} ₪
+                <div className={`text-2xl md:text-3xl font-extrabold ${p.total >= 0 ? 'text-emerald-400' : 'text-red-400'} tabular-nums drop-shadow-lg`}>
+                  {p.total > 0 ? '+' : ''}{p.total} ₪
                 </div>
                 <div className="text-xs md:text-sm text-stone-300 mt-1">{p.sessions} מפגשים · {p.winRate.toFixed(0)}% ניצחון</div>
               </div>
@@ -13590,6 +13664,7 @@ export default function PokerApp() {
   // בודק האם MVP של החודש/רבעון/שנה שעברו כבר חושב ונשמר ב-Firestore
   // אם לא - מחשב ושומר. ה-Cloud Function תקרא את הנתונים האלה ותשלח התראה.
   useEffect(() => {
+    if (loading) return; // 🆕 מחכים שכל הנתונים ייטענו מ-Firebase לפני חישוב MVP
     if (!allSessions || allSessions.length === 0) return;
     // הגנה: אם נטענו מעט מדי ערבים, הנתונים כנראה עוד לא הגיעו במלואם מ-Firestore
     // (מונע חישוב MVP חלקי שגוי כמו שקרה עם מאי 2026)
@@ -13714,12 +13789,17 @@ export default function PokerApp() {
           const lastYear = currentYear - 1;
           const yearKey = `year_${lastYear}`;
           
+          const yearSessionsAll = allSessions.filter(s => s.date && new Date(s.date).getFullYear() === lastYear);
+          if (existing[yearKey] && !existing[yearKey].notificationSent && yearSessionsAll.length > (existing[yearKey].sessionsCount || 0)) {
+            const mvpFix = computeMVPLocal(yearSessionsAll);
+            if (mvpFix) {
+              existing[yearKey] = { ...existing[yearKey], ...mvpFix, computedAt: new Date().toISOString() };
+              updated = true;
+              console.log(`🔄 MVP שנתי עודכן (היה חלקי): ${lastYear} - ${mvpFix.name} (+${mvpFix.profit}) ב-${mvpFix.sessionsCount} ערבים`);
+            }
+          }
           if (!existing[yearKey]) {
-            const yearSessions = allSessions.filter(s => {
-              if (!s.date) return false;
-              const d = new Date(s.date);
-              return d.getFullYear() === lastYear;
-            });
+            const yearSessions = yearSessionsAll;
             
             if (yearSessions.length > 0) {
               const mvp = computeMVPLocal(yearSessions);
@@ -13748,7 +13828,7 @@ export default function PokerApp() {
     };
     
     calculateAndSaveMVPs();
-  }, [allSessions]);
+  }, [allSessions, loading]);
   
   // 🏆 בדיקה: האם יש MVPs ש-currentUser לא ראה עדיין? (פופ-אפ ברכה)
   // ⚠️ ממתין: אם יש קונפטי זכייה שעדיין לא נראה - דוחה את ה-MVP עד שהזכייה תיגמר
@@ -13765,7 +13845,7 @@ export default function PokerApp() {
           if (lastSession) {
             const myProfit = Number(lastSession.results[currentUser]) || 0;
             if (myProfit > 0) {
-              const sessionKey = `${lastSession.date}_${lastSession.season || 2026}`;
+              const sessionKey = `${lastSession.date}_${getSessionSeason(lastSession)}`;
               const seenKey = `confetti_seen_${currentUser}_${sessionKey}`;
               const alreadySeen = window.localStorage.getItem(seenKey);
               if (!alreadySeen) {
@@ -13912,9 +13992,9 @@ export default function PokerApp() {
         dataLoadedOkRef.current = true;
         // 🆕 מאחד את הסשנים מהקובץ (היסטוריה) עם הסשנים השמורים ב-Firebase
         // אם יש כפילויות לפי תאריך+עונה - הגרסה מ-Firebase מנצחת (עדכונים)
-        const fileSessionsKey = (s) => `${s.date}_${s.season || 2026}`;
+        const fileSessionsKey = (s) => `${s.date}_${getSessionSeason(s)}`;
         // רק סשנים מ-2026 ומעלה מ-Firestore גוברים על sessions.json
-        const firestoreSessions = saved.sessions.filter(s => (s.season || 2026) >= 2026);
+        const firestoreSessions = saved.sessions.filter(s => (getSessionSeason(s)) >= 2026);
         const savedKeys = new Set(firestoreSessions.map(fileSessionsKey));
         const historyOnly = ALL_INITIAL_SESSIONS.filter(s => !savedKeys.has(fileSessionsKey(s)));
         setAllSessions([...historyOnly, ...firestoreSessions]);
@@ -14096,7 +14176,22 @@ export default function PokerApp() {
     })();
   }, []);
 
-  const sessions = useMemo(() => allSessions.filter(s => (s.season || 2026) === selectedSeason), [allSessions, selectedSeason]);
+  // 🗓️ v2.34.05: עונת ברירת מחדל = העונה האחרונה שיש בה מפגשים (עד שהמשתמש בוחר ידנית).
+  // ב-1-3.1 עדיין יוצג 2026, ואחרי המפגש הראשון של 2027 - יוצג 2027.
+  // תלות פרימיטיבית בלבד (מספר) - אין לולאה.
+  const userPickedSeasonRef = React.useRef(false);
+  const latestDataSeason = useMemo(() => {
+    let max = 0;
+    allSessions.forEach(s => { const y = getSessionSeason(s); if (y > max) max = y; });
+    return max || 2026;
+  }, [allSessions]);
+  useEffect(() => {
+    if (userPickedSeasonRef.current) return;
+    if (latestDataSeason !== selectedSeason) setSelectedSeason(latestDataSeason);
+  }, [latestDataSeason]);
+  const handlePickSeason = (y) => { userPickedSeasonRef.current = true; setSelectedSeason(y); };
+
+  const sessions = useMemo(() => allSessions.filter(s => (getSessionSeason(s)) === selectedSeason), [allSessions, selectedSeason]);
   const stats = useMemo(() => calculateStats(sessions, players), [sessions, players]);
   
   // 🆕 בודק אם משתמש קיים שאין לו טלפון - הצגת מסך הזדהות
@@ -14171,7 +14266,9 @@ export default function PokerApp() {
   }, [sortedPlayers, hiddenPlayers]);
   
   const availableSeasons = useMemo(() => {
-    const s = new Set(allSessions.map(s => s.season || 2026));
+    const s = new Set(allSessions.map(s => getSessionSeason(s)));
+    // 🗓️ v2.34.05: השנה הנוכחית תמיד מופיעה בבורר, גם לפני המפגש הראשון שלה
+    s.add(seasonFromDate(getTodayIsrael(), 2026));
     return Array.from(s).sort((a, b) => b - a);
   }, [allSessions]);
 
@@ -14533,6 +14630,24 @@ export default function PokerApp() {
   }, [loading, allSessions.length]);
 
   const handleHostingUpdate = async (newSchedule) => {
+    // 🛡️ v2.34.05: שמירת לוח אירוחים כותבת גם את כל המפגשים מהזיכרון של המכשיר הזה.
+    // אם מכשיר אחר שמר מפגש מאז שהאפליקציה נפתחה כאן - לא כותבים, כדי לא למחוק אותו.
+    try {
+      const remote = await loadState(STORAGE_KEY);
+      if (!remote || !Array.isArray(remote.sessions)) {
+        alert('⚠️ לא הצלחתי לבדוק את הנתונים בשרת. לא נשמר. נסה שוב בעוד רגע.');
+        return;
+      }
+      const localKeys = new Set(allSessions.map(s => `${s.date}_${getSessionSeason(s)}`));
+      const missing = remote.sessions.filter(s => !localKeys.has(`${s.date}_${getSessionSeason(s)}`));
+      if (missing.length > 0) {
+        alert(`⚠️ נשמרו בינתיים ${missing.length} מפגשים ממכשיר אחר.\nלא נשמר כלום. סגור ופתח את האפליקציה ונסה שוב.`);
+        return;
+      }
+    } catch (e) {
+      alert('⚠️ לא הצלחתי לבדוק את הנתונים בשרת. לא נשמר.');
+      return;
+    }
     setHostingSchedule(newSchedule);
     await persistSessions(allSessions, players, newSchedule);
   };
@@ -14736,8 +14851,10 @@ export default function PokerApp() {
     await persistGallery(updated, galleryLikes);
   };
 
-  const handleSaveSession = async (newSession) => {
-    const updated = [...allSessions.filter(s => !(s.date === newSession.date && (s.season || 2026) === (newSession.season || 2026))), newSession];
+  const handleSaveSession = async (newSessionRaw) => {
+    // 🗓️ v2.34.05: הגנה כפולה - העונה תמיד לפי שנת התאריך
+    const newSession = { ...newSessionRaw, season: seasonFromDate(newSessionRaw.date, newSessionRaw.season || selectedSeason) };
+    const updated = [...allSessions.filter(s => !(s.date === newSession.date && (getSessionSeason(s)) === (getSessionSeason(newSession)))), newSession];
     setAllSessions(updated);
     const newNames = Object.keys(newSession.results).filter(n => !players.includes(n));
     const updatedPlayers = newNames.length > 0 ? [...players, ...newNames] : players;
@@ -14748,7 +14865,7 @@ export default function PokerApp() {
   };
 
   const handleDeleteSession = async (date) => {
-    const updated = allSessions.filter(s => !(s.date === date && (s.season || 2026) === selectedSeason));
+    const updated = allSessions.filter(s => !(s.date === date && (getSessionSeason(s)) === selectedSeason));
     setAllSessions(updated);
     await persistSessions(updated, players);
   };
@@ -15470,7 +15587,7 @@ export default function PokerApp() {
                 </span>
               </button>
 
-              <select value={selectedSeason} onChange={e => setSelectedSeason(Number(e.target.value))}
+              <select value={selectedSeason} onChange={e => handlePickSeason(Number(e.target.value))}
                 className="rounded-lg border border-stone-700 bg-stone-900 px-3 py-2 text-sm text-white font-bold">
                 {availableSeasons.map(y => <option key={y} value={y}>עונת {y}</option>)}
               </select>
@@ -16074,7 +16191,7 @@ export default function PokerApp() {
             {/* עונה */}
             <div className="px-5 py-4 border-t border-stone-800">
               <div className="text-xs text-stone-500 tracking-wider font-bold uppercase mb-2">עונה</div>
-              <select value={selectedSeason} onChange={e => setSelectedSeason(Number(e.target.value))}
+              <select value={selectedSeason} onChange={e => handlePickSeason(Number(e.target.value))}
                 className="w-full rounded-lg border border-stone-700 bg-stone-900 px-3 py-2.5 text-white font-bold">
                 {availableSeasons.map(y => <option key={y} value={y}>עונת {y}</option>)}
               </select>
