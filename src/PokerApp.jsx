@@ -14,8 +14,8 @@ import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, Responsi
 import { Trophy, Upload, Users, TrendingUp, Calendar, Plus, X, Check, AlertCircle, Loader2, Download, RefreshCw, Crown, Skull, Flame, Target, HelpCircle, Maximize2, Filter, LayoutDashboard, Table, BarChart3, History, ChevronDown, ChevronLeft, ChevronRight, Lock, LogOut, Quote, Heart, Search, Trash2, MessageSquare, Sparkles, Image as ImageIcon, Camera, UserPlus, UserMinus, Clock, Bell, ClipboardList, MapPin } from 'lucide-react';
 
 // 🔖 גרסה - מוצגת בתחתית האפליקציה
-const APP_VERSION = 'v2.34.05';
-const APP_BUILD_TIME = '15/12/2026 00:32';
+const APP_VERSION = 'v2.34.06';
+const APP_BUILD_TIME = '15/12/2026 01:43';
 const APP_NOTES = '🗺️ Maps + 🚗 Waze - שני כפתורים עם נ"צ מדויק';
 
 
@@ -878,6 +878,61 @@ const SearchableSelect = ({ value, onChange, options, placeholder = 'בחר...',
   );
 };
 
+// 🔥 כלל הלהבה - מקום אחד לכל האפליקציה (טבלה, להבה, תובנות, מלך הלהבות)
+// עד עונת 2026 (כולל) - הכלל הישן בדיוק כמו ב-v2.34.04: כל ערב בלי הפסד (כולל תיקו 0) מאריך, הפסד שובר.
+// מעונת 2027 (FLAME_NEW_RULE_SEASON) - הכלל החדש:
+//   רק ערב ברווח (גדול מ-0) מאריך. תיקו (0) או הפסד שוברים.
+//   אם השחקן לא הגיע ל-FLAME_MISSED_LIMIT ערבים רצופים שהתקיימו בלעדיו - הלהבה נכבית.
+//   כל עונה מתחילה מאפס (רצף מדצמבר לא ממשיך לינואר).
+const FLAME_NEW_RULE_SEASON = 2027;
+const FLAME_MISSED_LIMIT = 3;
+const isNewFlameRuleSession = (session) => getSessionSeason(session || {}) >= FLAME_NEW_RULE_SEASON;
+const isFlameResultFor = (amount, session) =>
+  isNewFlameRuleSession(session) ? Number(amount) > 0 : !(Number(amount) < 0);
+// מקבל ערבים ממוינים מהישן לחדש ומחזיר לכל שחקן: current, max, maxAt (מספר הערב), maxDate
+const computeFlameStreaks = (sortedSessions) => {
+  const st = {};
+  let prevSeason = null;
+  (sortedSessions || []).forEach((session, idx) => {
+    const results = session.results || {};
+    const season = getSessionSeason(session);
+    const newRule = season >= FLAME_NEW_RULE_SEASON;
+    if (newRule && prevSeason !== null && season !== prevSeason) {
+      // עונה חדשה (מ-2027) - כל הלהבות מתחילות מאפס
+      Object.values(st).forEach(p => { p.current = 0; p.missed = 0; });
+    }
+    prevSeason = season;
+    if (newRule) {
+      Object.values(st).forEach(p => {
+        if (results[p.name] === undefined && p.current > 0) {
+          p.missed++;
+          if (p.missed >= FLAME_MISSED_LIMIT) { p.current = 0; p.missed = 0; }
+        }
+      });
+    }
+    Object.entries(results).forEach(([name, amount]) => {
+      const p = st[name] || (st[name] = { name, current: 0, max: 0, maxAt: 0, maxDate: null, missed: 0 });
+      p.missed = 0;
+      if (isFlameResultFor(amount, session)) {
+        p.current++;
+        if (p.current > p.max) { p.max = p.current; p.maxAt = idx + 1; p.maxDate = session.date; }
+      } else {
+        p.current = 0;
+      }
+    });
+  });
+  return st;
+};
+
+// 🔥 השחקן אש - מלך הלהבות של העונה
+// הרצף הארוך ביותר שהושג בעונה (לפי computeFlameStreaks). בשוויון - מי שהגיע אליו ראשון.
+// stats צריך להיות מחושב על ערבי עונה אחת בלבד (calculateStats), כך שהרצף מתחיל מאפס בכל עונה.
+const getFlameKing = (stats) => {
+  const list = (stats || []).filter(p => p && p.maxStreak > 0);
+  if (list.length === 0) return null;
+  return [...list].sort((a, b) => (b.maxStreak - a.maxStreak) || ((a.maxStreakAt || 0) - (b.maxStreakAt || 0)))[0];
+};
+
 // ===== חישובי סטטיסטיקה =====
 // 🛡️ הקוד מבטיח שכל מי שיש לו תוצאות בערב יופיע בטבלה
 //   גם אם הוא לא ברשימת players הפעילה (כדי שהמאזן יישאר 0)
@@ -900,13 +955,18 @@ const calculateStats = (sessions, players) => {
       }
       const s = stats[name];
       s.total += amount; s.sessions++; s.values.push(amount);
-      if (amount > 0) { s.wins++; s.currentStreak++; }
-      else if (amount < 0) { s.losses++; s.currentStreak = 0; }
-      else { s.ties++; s.currentStreak++; } // תיקו לא שובר את הרצף
-      s.maxStreak = Math.max(s.maxStreak, s.currentStreak);
+      if (amount > 0) s.wins++;
+      else if (amount < 0) s.losses++;
+      else s.ties++;
       if (amount > s.biggestWin) s.biggestWin = amount;
       if (amount < s.biggestLoss) s.biggestLoss = amount;
     });
+  });
+  // 🔥 רצפים לפי כלל הלהבה המשותף
+  const flames = computeFlameStreaks(sortedSessions);
+  Object.values(stats).forEach(s => {
+    const f = flames[s.name];
+    if (f) { s.currentStreak = f.current; s.maxStreak = f.max; s.maxStreakAt = f.maxAt; s.maxStreakDate = f.maxDate; }
   });
   Object.values(stats).forEach(s => {
     if (s.sessions > 0) {
@@ -1504,7 +1564,7 @@ const SpecialStats = ({ stats }) => {
   const worst = stats[stats.length - 1];
   const mostConsistent = [...stats].filter(s => s.sessions >= 5).sort((a, b) => a.stdDev - b.stdDev)[0];
   const mostVolatile = [...stats].filter(s => s.sessions >= 5).sort((a, b) => b.stdDev - a.stdDev)[0];
-  const bestStreak = [...stats].sort((a, b) => b.maxStreak - a.maxStreak)[0];
+  const bestStreak = getFlameKing(stats);
   const mostActive = [...stats].sort((a, b) => b.sessions - a.sessions)[0];
 
   const cards = [
@@ -1520,9 +1580,9 @@ const SpecialStats = ({ stats }) => {
     { icon: Flame, label: 'השחקן התנודתי ביותר', name: mostVolatile?.name, value: `סטיית תקן: ${mostVolatile?.stdDev.toFixed(0)}`,
       color: 'from-orange-900/30 to-red-900/30 border-orange-700/50 text-orange-300',
       tooltip: 'סטיית תקן גבוהה = התוצאות שלו במפגשים קיצוניות. ערב אחד ניצחון גדול, הבא הפסד גדול. (מינימום 5 מפגשים)' },
-    { icon: TrendingUp, label: 'הרצף המנצח הארוך', name: bestStreak?.name, value: `${bestStreak?.maxStreak} ערבים ברצף`,
+    { icon: Flame, label: '🔥 השחקן אש - מלך הלהבות', name: bestStreak?.name, value: `${bestStreak?.maxStreak || 0} ערבים ברצף`,
       color: 'from-emerald-900/30 to-green-900/30 border-emerald-700/50 text-emerald-300',
-      tooltip: 'מספר הערבים המקסימלי ברצף שהשחקן סיים ברווח (ללא הפסד באמצע).' },
+      tooltip: 'הרצף הארוך ביותר בעונה. מ-2027: רק ערב ברווח מאריך, תיקו או הפסד שוברים, ו-3 ערבים רצופים בלי השחקן מכבים את הלהבה. עד 2026: תיקו לא שבר רצף. מתאפס בכל עונה. מי שמגיע לרצף ארוך יותר לוקח את התואר, ובשוויון נשאר מי שהגיע ראשון.' },
     { icon: Users, label: 'הנוכחות הגבוהה ביותר', name: mostActive?.name, value: `${mostActive?.sessions} מפגשים`,
       color: 'from-violet-900/30 to-purple-900/30 border-violet-700/50 text-violet-300',
       tooltip: 'השחקן שהגיע לכמות הגדולה ביותר של מפגשים בעונה.' },
@@ -2830,7 +2890,7 @@ const MainLeaderboard = ({ stats, sessions, hiddenPlayers = [], allSessions, isS
     { key: 'losses', label: 'הפסדים' },
     { key: 'ties', label: 'תיקו' },
     { key: 'winRate', label: '% ניצחון' },
-    { key: 'maxStreak', label: 'שיא רצף ללא הפסד' },
+    { key: 'maxStreak', label: 'שיא רצף 🔥' },
     { key: 'currentStreakDisplay', label: 'רצף נוכחי' },
     { key: 'biggestWin', label: 'שיא רווח' },
     { key: 'biggestLoss', label: 'שיא הפסד' },
@@ -3913,10 +3973,10 @@ const PersonalInsights = ({ playerName, sessions, stats, hostingSchedule, hidden
     let streakType = 'win';
     if (mySessionsArr.length > 0) {
       const lastVal = mySessionsArr[mySessionsArr.length - 1].results[playerName];
-      streakType = lastVal >= 0 ? 'win' : 'loss';
+      streakType = isFlameResultFor(lastVal, mySessionsArr[mySessionsArr.length - 1]) ? 'win' : 'loss';
       for (let i = mySessionsArr.length - 1; i >= 0; i--) {
         const v = mySessionsArr[i].results[playerName];
-        if ((streakType === 'win' && v >= 0) || (streakType === 'loss' && v < 0)) {
+        if ((streakType === 'win' && isFlameResultFor(v, mySessionsArr[i])) || (streakType === 'loss' && v < 0)) {
           lastStreak++;
         } else break;
       }
@@ -4183,7 +4243,7 @@ const PersonalInsights = ({ playerName, sessions, stats, hostingSchedule, hidden
       label: 'רצף ניצחונות מקסימלי',
       value: myStats.maxStreak,
       valueClass: 'text-violet-300',
-      sub: `${myStats.maxStreak === 1 ? 'ערב אחד' : `${myStats.maxStreak} ערבים`} ברצף ללא הפסד`,
+      sub: `${myStats.maxStreak === 1 ? 'ערב אחד' : `${myStats.maxStreak} ערבים`} ברצף 🔥`,
       bgClass: 'from-violet-900/30 to-stone-900/50',
       borderClass: 'border-violet-700/40',
     },
@@ -6348,17 +6408,9 @@ const findSubsetWithSum = (items, target) => {
 // ============================================================
 const calculateStreakHelper = (playerName, sessions) => {
   if (!playerName || !sessions || sessions.length === 0) return 0;
-  const playerSessions = sessions
-    .filter(s => s.results && typeof s.results[playerName] === 'number')
-    .sort((a, b) => new Date(b.date) - new Date(a.date));
-  if (playerSessions.length === 0) return 0;
-  let streak = 0;
-  for (const s of playerSessions) {
-    const r = Number(s.results[playerName]);
-    if (r >= 0) streak++; // תיקו לא שובר
-    else break;
-  }
-  return streak;
+  const sorted = [...sessions].sort((a, b) => new Date(a.date) - new Date(b.date));
+  const f = computeFlameStreaks(sorted)[playerName];
+  return f ? f.current : 0;
 };
 
 // ============================================================
@@ -6521,7 +6573,7 @@ const PersonalInsightsBox = ({ sessions, allSessions, stats, currentUser, hidden
         icon: '⚡',
         category: 'מגמה',
         title: 'רצף בוער!',
-        text: `אתה ב-${myStats.currentStreak} ערבים רצופים בלי הפסד — אש 🔥`,
+        text: `אתה ב-${myStats.currentStreak} ערבים ברצף - אש 🔥`,
         color: 'orange',
       });
     }
@@ -6864,25 +6916,16 @@ const PersonalInsightsBox = ({ sessions, allSessions, stats, currentUser, hidden
           }
           
           // רצף ניצחונות הכי ארוך אי פעם
-          const sortedAll = [...myAllSessions].sort((a, b) => new Date(a.date) - new Date(b.date));
-          let maxStreak = 0;
-          let curStreak = 0;
-          sortedAll.forEach(s => {
-            const r = Number(s.results[currentUser]);
-            if (r >= 0) {
-              curStreak++;
-              if (curStreak > maxStreak) maxStreak = curStreak;
-            } else {
-              curStreak = 0;
-            }
-          });
+          const sortedAll = [...allSessions].sort((a, b) => new Date(a.date) - new Date(b.date));
+          const myFlame = computeFlameStreaks(sortedAll)[currentUser];
+          const maxStreak = myFlame ? myFlame.max : 0;
           
           if (maxStreak >= 5) {
             result.push({
               icon: '🌋',
               category: 'משחק היסטורי',
               title: 'הרצף הארוך אי פעם',
-              text: `הרצף הכי ארוך שלך ללא הפסד: ${maxStreak} מפגשים רצופים`,
+              text: `הרצף הכי ארוך שלך: ${maxStreak} מפגשים רצופים`,
               color: 'orange',
             });
           }
@@ -10793,6 +10836,16 @@ const ChampionsTab = ({ allSessions, hostingSchedule = [], userQuotes = [], quot
     };
   }, [allSessions, userQuotes, allQuotes, deletedQuoteIds, hostingSchedule, currentYear]);
   
+  // 🔥 מלך הלהבות לכל עונה - אותו חישוב רצף כמו בטבלה (calculateStats על ערבי העונה בלבד)
+  const flameKings = useMemo(() => {
+    return availableYears.map(year => {
+      const yearSessions = allSessions.filter(s => (s.season || new Date(s.date).getFullYear()) === year);
+      const names = [...new Set(yearSessions.flatMap(s => Object.keys(s.results || {})))];
+      const king = getFlameKing(calculateStats(yearSessions, names));
+      return king ? { year, name: king.name, streak: king.maxStreak } : null;
+    }).filter(Boolean);
+  }, [allSessions, availableYears]);
+
   // 📈 השחקן המשתפר - השוואת רווח השנה (מצטבר עד היום) מול רווח באותה תקופה אשתקד
   const mostImproved = useMemo(() => {
     const today = new Date();
@@ -11242,6 +11295,34 @@ const ChampionsTab = ({ allSessions, hostingSchedule = [], userQuotes = [], quot
         </div>
       )}
       
+      {/* 🔥 השחקן אש - מלך הלהבות לכל עונה */}
+      {flameKings.length > 0 && (
+        <div>
+          <div className="px-2 mb-2">
+            <h3 className="text-sm font-bold text-orange-300 flex items-center gap-2">
+              🔥 השחקן אש - מלכי הלהבות
+            </h3>
+            <p className="text-[10px] text-orange-700 mt-0.5 leading-tight">
+              הרצף הארוך ביותר בכל עונה. מתאפס ב-1 בינואר. רצף ארוך יותר לוקח את התואר
+            </p>
+          </div>
+          <div className="rounded-xl p-3 space-y-1.5" style={{
+            background: 'radial-gradient(ellipse at top, rgba(249,115,22,0.15) 0%, transparent 70%), linear-gradient(180deg, rgba(28,25,23,0.85) 0%, rgba(0,0,0,0.95) 100%)',
+            border: '1px solid rgba(249,115,22,0.3)',
+          }}>
+            {flameKings.map(k => (
+              <div key={k.year} className="flex items-center justify-between gap-2 rounded-lg bg-stone-900/60 px-3 py-2 border border-stone-700/50">
+                <div className="text-xs text-stone-400 font-bold tabular-nums">{k.year}{k.year === currentYear ? ' · עד עכשיו' : ''}</div>
+                <div className="flex items-center gap-1 text-sm font-extrabold text-orange-100">
+                  {k.name}<FlameIcon streak={Math.max(3, k.streak)} />
+                </div>
+                <div className="text-xs text-orange-300 font-bold tabular-nums">{k.streak} ערבים</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* 📈 השחקן המשתפר */}
       {mostImproved && (
         <div>
@@ -11994,7 +12075,7 @@ const SpecialStatsCarousel = ({ stats }) => {
   const bottomLoser = stats[stats.length - 1];
   const biggestWin = [...stats].sort((a, b) => b.biggestWin - a.biggestWin)[0];
   const biggestLoss = [...stats].sort((a, b) => a.biggestLoss - b.biggestLoss)[0];
-  const longestStreak = [...stats].sort((a, b) => b.maxStreak - a.maxStreak)[0];
+  const longestStreak = getFlameKing(stats) || stats[0];
   const mostActive = [...stats].sort((a, b) => b.sessions - a.sessions)[0];
 
   const slides = [
@@ -12002,7 +12083,7 @@ const SpecialStatsCarousel = ({ stats }) => {
     { emoji: '💀', label: 'הלוזר הגדול', value: bottomLoser.name, sub: `${bottomLoser.total} ₪`, valueClass: 'text-rose-400', bgClass: 'from-rose-900/30 to-stone-900/50', borderClass: 'border-rose-700/40' },
     { emoji: '🔥', label: 'שיא רווח בערב אחד', value: biggestWin.name, sub: `+${biggestWin.biggestWin} ₪`, valueClass: 'text-orange-400', bgClass: 'from-orange-900/30 to-stone-900/50', borderClass: 'border-orange-700/40' },
     { emoji: '💔', label: 'שיא הפסד בערב אחד', value: biggestLoss.name, sub: `${biggestLoss.biggestLoss} ₪`, valueClass: 'text-rose-400', bgClass: 'from-rose-900/30 to-stone-900/50', borderClass: 'border-rose-700/40' },
-    { emoji: '⚡', label: 'רצף ניצחונות ארוך', value: longestStreak.name, sub: `${longestStreak.maxStreak} ערבים ברצף`, valueClass: 'text-violet-300', bgClass: 'from-violet-900/30 to-stone-900/50', borderClass: 'border-violet-700/40' },
+    { emoji: '🔥', label: 'השחקן אש - מלך הלהבות', value: longestStreak.name, sub: `${longestStreak.maxStreak} ערבים ברצף`, valueClass: 'text-violet-300', bgClass: 'from-violet-900/30 to-stone-900/50', borderClass: 'border-violet-700/40' },
     { emoji: '🎯', label: 'המתמיד', value: mostActive.name, sub: `${mostActive.sessions} מפגשים`, valueClass: 'text-emerald-400', bgClass: 'from-emerald-900/30 to-stone-900/50', borderClass: 'border-emerald-700/40' },
   ];
 
