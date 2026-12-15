@@ -14,9 +14,9 @@ import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, Responsi
 import { Trophy, Upload, Users, TrendingUp, Calendar, Plus, X, Check, AlertCircle, Loader2, Download, RefreshCw, Crown, Skull, Flame, Target, HelpCircle, Maximize2, Filter, LayoutDashboard, Table, BarChart3, History, ChevronDown, ChevronLeft, ChevronRight, Lock, LogOut, Quote, Heart, Search, Trash2, MessageSquare, Sparkles, Image as ImageIcon, Camera, UserPlus, UserMinus, Clock, Bell, ClipboardList, MapPin } from 'lucide-react';
 
 // 🔖 גרסה - מוצגת בתחתית האפליקציה
-const APP_VERSION = 'v2.34.06';
-const APP_BUILD_TIME = '15/12/2026 01:43';
-const APP_NOTES = '🗺️ Maps + 🚗 Waze - שני כפתורים עם נ"צ מדויק';
+const APP_VERSION = 'v2.34.07';
+const APP_BUILD_TIME = '15/12/2026 08:29';
+const APP_NOTES = 'כפתור פתיחת שנה כל השנה + תיקון ניתוח שימוש + שורת מפגשים ברורה';
 
 
 // ===== הרשאות מנהל =====
@@ -376,6 +376,25 @@ let analyticsBuffer = null;
 let analyticsFlushTimer = null;
 let analyticsCurrentUser = null;
 let analyticsSessionStarted = false;
+let analyticsFlushing = false;      // v2.34.07: flush אחד בכל רגע
+let analyticsFlushAgain = false;
+const ANALYTICS_PENDING_PREFIX = 'analytics_pending_v2_';
+// רשומה סבירה ליום אחד של שחקן אחד. מה שמעבר לזה הוא תוצאה של באג הספירה הכפולה (לפני v2.34.07)
+const isSaneAnalyticsRecord = (r) => {
+  if (!r || typeof r !== 'object') return false;
+  const num = (v) => v === undefined || v === null || (Number.isFinite(Number(v)) && Number(v) >= 0);
+  if (!num(r.sessions) || Number(r.sessions || 0) > 500) return false;
+  if (!num(r.totalSeconds) || Number(r.totalSeconds || 0) > 86400) return false;
+  const okCounts = (o) => Object.values(o || {}).every(v => num(v) && Number(v) <= 20000);
+  return okCounts(r.screens) && okCounts(r.actions);
+};
+const mergeAnalyticsRecords = (a, b) => {
+  const add = (x, y) => { const o = { ...(x || {}) }; Object.entries(y || {}).forEach(([k, v]) => { o[k] = (Number(o[k]) || 0) + (Number(v) || 0); }); return o; };
+  return { screens: add(a.screens, b.screens), actions: add(a.actions, b.actions),
+    sessions: (Number(a.sessions) || 0) + (Number(b.sessions) || 0),
+    totalSeconds: (Number(a.totalSeconds) || 0) + (Number(b.totalSeconds) || 0),
+    firstSeen: a.firstSeen || b.firstSeen, lastSeen: b.lastSeen || a.lastSeen, device: b.device || a.device };
+};
 
 // אתחול ה-buffer לכניסה חדשה
 const initAnalyticsBuffer = () => {
@@ -412,20 +431,34 @@ const flushAnalytics = async () => {
   const hasSeconds = analyticsBuffer.secondsAccumulated > 0;
   if (!hasScreens && !hasActions && !hasSession && !hasSeconds) return;
   
-  // שמירה מיידית ל-localStorage כגיבוי (לפני Firestore שהוא async)
+  // 🛠️ v2.34.07: תיקון ספירה כפולה.
+  // הבאג: הגיבוי ב-localStorage לא נמחק אחרי שמירה מוצלחת, נוסף שוב בכל פתיחה,
+  // ושני flush בו-זמנית (מעבר לרקע + סגירה) הוסיפו את אותו גיבוי פעמיים - כך המספרים הוכפלו שוב ושוב.
+  // התיקון: flush אחד בכל רגע, הנתונים נלקחים מה-buffer ומאופסים מיד,
+  // והגיבוי נשמר בדיוק פעם אחת ונמחק אחרי שמירה מוצלחת.
+  if (analyticsFlushing) { analyticsFlushAgain = true; return; }
+  analyticsFlushing = true;
+  const userKeyForFlush = analyticsCurrentUser;
+  const pendingKey = `${ANALYTICS_PENDING_PREFIX}${userKeyForFlush}`;
+  const snap = {
+    screens: analyticsBuffer.screens, actions: analyticsBuffer.actions,
+    sessions: analyticsBuffer.sessionsAdded, totalSeconds: analyticsBuffer.secondsAccumulated,
+    firstSeen: analyticsBuffer.sessionStartTime, lastSeen: analyticsBuffer.lastSeenTime, device: analyticsBuffer.device,
+  };
+  analyticsBuffer.screens = {};
+  analyticsBuffer.actions = {};
+  analyticsBuffer.sessionsAdded = 0;
+  analyticsBuffer.secondsAccumulated = 0;
+  // מה שלא נשלח בפעם הקודמת (נכשל או שהדף נסגר באמצע) + מה שנאסף עכשיו
+  let unsent = snap;
   try {
-    const lsKey = `analytics_pending_${analyticsCurrentUser}`;
-    const pending = JSON.parse(localStorage.getItem(lsKey) || '{}');
-    const buf = analyticsBuffer;
-    // מיזוג עם מה שיש
-    Object.entries(buf.screens || {}).forEach(([s,c]) => { pending.screens = pending.screens||{}; pending.screens[s] = (pending.screens[s]||0)+c; });
-    Object.entries(buf.actions || {}).forEach(([a,c]) => { pending.actions = pending.actions||{}; pending.actions[a] = (pending.actions[a]||0)+c; });
-    pending.sessions = (pending.sessions||0) + buf.sessionsAdded;
-    pending.totalSeconds = (pending.totalSeconds||0) + buf.secondsAccumulated;
-    pending.lastSeen = buf.lastSeenTime;
-    pending.date = getAnalyticsDateKey();
-    localStorage.setItem(lsKey, JSON.stringify(pending));
+    const prev = JSON.parse(localStorage.getItem(pendingKey) || 'null');
+    if (isSaneAnalyticsRecord(prev)) unsent = mergeAnalyticsRecords(prev, snap);
+    localStorage.setItem(pendingKey, JSON.stringify(unsent));
   } catch {}
+  const buf = { screens: unsent.screens, actions: unsent.actions, sessionsAdded: unsent.sessions,
+    secondsAccumulated: unsent.totalSeconds, sessionStartTime: unsent.firstSeen || snap.firstSeen,
+    lastSeenTime: snap.lastSeen, device: snap.device };
 
   try {
     const dateKey = getAnalyticsDateKey();
@@ -435,47 +468,51 @@ const flushAnalytics = async () => {
     const existing = (await fbLoadState(docKey)) || { date: dateKey, users: {} };
     if (!existing.users) existing.users = {};
     
-    const userKey = analyticsCurrentUser;
-    const userData = existing.users[userKey] || {
+    const userKey = userKeyForFlush;
+    // רשומה קיימת שהושחתה ע"י הבאג הישן (מספרים הזויים) - מתחילים אותה מחדש
+    const prevUser = existing.users[userKey];
+    const userData = isSaneAnalyticsRecord(prevUser) ? prevUser : {
       sessions: 0,
       totalSeconds: 0,
-      firstSeen: analyticsBuffer.sessionStartTime,
-      lastSeen: analyticsBuffer.lastSeenTime,
-      device: analyticsBuffer.device,
+      firstSeen: buf.sessionStartTime,
+      lastSeen: buf.lastSeenTime,
+      device: buf.device,
       screens: {},
       actions: {},
     };
+    if (!userData.screens) userData.screens = {};
+    if (!userData.actions) userData.actions = {};
     
     // Merge: הוספת מסכים
-    Object.entries(analyticsBuffer.screens).forEach(([screen, count]) => {
-      userData.screens[screen] = (userData.screens[screen] || 0) + count;
+    Object.entries(buf.screens || {}).forEach(([screen, count]) => {
+      userData.screens[screen] = (Number(userData.screens[screen]) || 0) + (Number(count) || 0);
     });
     
     // Merge: הוספת פעולות
-    Object.entries(analyticsBuffer.actions).forEach(([action, count]) => {
-      userData.actions[action] = (userData.actions[action] || 0) + count;
+    Object.entries(buf.actions || {}).forEach(([action, count]) => {
+      userData.actions[action] = (Number(userData.actions[action]) || 0) + (Number(count) || 0);
     });
     
     // עדכון מטא-דאטה
-    userData.sessions += analyticsBuffer.sessionsAdded;
-    userData.totalSeconds += analyticsBuffer.secondsAccumulated;
-    userData.lastSeen = analyticsBuffer.lastSeenTime;
-    if (!userData.firstSeen) userData.firstSeen = analyticsBuffer.sessionStartTime;
-    userData.device = analyticsBuffer.device;
+    userData.sessions = (Number(userData.sessions) || 0) + (Number(buf.sessionsAdded) || 0);
+    userData.totalSeconds = (Number(userData.totalSeconds) || 0) + (Number(buf.secondsAccumulated) || 0);
+    userData.lastSeen = buf.lastSeenTime;
+    if (!userData.firstSeen) userData.firstSeen = buf.sessionStartTime;
+    userData.device = buf.device;
     
     existing.users[userKey] = userData;
     existing.date = dateKey;
     
     await fbSaveState(existing, docKey);
     
-    // איפוס ה-buffer אחרי flush מוצלח
-    analyticsBuffer.screens = {};
-    analyticsBuffer.actions = {};
-    analyticsBuffer.sessionsAdded = 0;
-    analyticsBuffer.secondsAccumulated = 0;
+    // נשמר בהצלחה - מוחקים את הגיבוי כדי שלא יישלח שוב
+    try { localStorage.removeItem(pendingKey); } catch {}
   } catch (e) {
     console.warn('Analytics flush failed:', e);
-    // לא איפוס במקרה של שגיאה - ננסה שוב בflush הבא
+    // הגיבוי נשאר ב-localStorage וישלח בפעם הבאה (פעם אחת)
+  } finally {
+    analyticsFlushing = false;
+    if (analyticsFlushAgain) { analyticsFlushAgain = false; flushAnalytics(); }
   }
 };
 
@@ -498,19 +535,9 @@ const startAnalyticsSession = (userName) => {
   if (!analyticsBuffer) initAnalyticsBuffer();
   analyticsBuffer.sessionsAdded += 1; // ספירת כניסה חדשה
 
-  // העלאת נתונים pending מ-localStorage (מכניסות קודמות שלא הועלו)
-  try {
-    const lsKey = `analytics_pending_${userName}`;
-    const pending = JSON.parse(localStorage.getItem(lsKey) || 'null');
-    if (pending && pending.sessions > 0) {
-      // מיזוג לbuffer הנוכחי
-      Object.entries(pending.screens || {}).forEach(([s,c]) => { analyticsBuffer.screens[s] = (analyticsBuffer.screens[s]||0)+c; });
-      Object.entries(pending.actions || {}).forEach(([a,c]) => { analyticsBuffer.actions[a] = (analyticsBuffer.actions[a]||0)+c; });
-      analyticsBuffer.sessionsAdded += pending.sessions;
-      analyticsBuffer.secondsAccumulated += pending.totalSeconds || 0;
-      localStorage.removeItem(lsKey); // נוקה — יועלה ב-flush הבא
-    }
-  } catch {}
+  // v2.34.07: הגיבוי הישן (analytics_pending_<שם>) הוא זה שהכפיל את המספרים - מוחקים אותו ולא שולחים אותו.
+  // גיבוי חדש (analytics_pending_v2_) שלא נשלח יישלח ב-flush הבא, פעם אחת.
+  try { localStorage.removeItem(`analytics_pending_${userName}`); } catch {}
   
   // Flush אוטומטי כל 60 שניות
   if (analyticsFlushTimer) clearInterval(analyticsFlushTimer);
@@ -2088,6 +2115,7 @@ const AnalyticsModal = ({ isOpen, onClose, isSuperAdmin, activePlayers = [] }) =
       actionCounts: {},     // { actionName: count }
       hourlyActivity: Array(24).fill(0), // פעילות לפי שעה
       dailyTimeline: [],    // [{ date, sessions, users }]
+      skippedRecords: 0,    // v2.34.07: רשומות לא תקינות שהוסתרו
     };
     
     history.forEach(dayData => {
@@ -2095,6 +2123,8 @@ const AnalyticsModal = ({ isOpen, onClose, isSuperAdmin, activePlayers = [] }) =
       let daySessions = 0;
       
       Object.entries(dayData.users || {}).forEach(([userName, userData]) => {
+        // v2.34.07: רשומות שהושחתו ע"י באג הספירה הכפולה לא נכנסות לחישוב
+        if (!isSaneAnalyticsRecord(userData)) { result.skippedRecords++; return; }
         result.totalUsers.add(userName);
         dayUsers.add(userName);
         result.totalSessions += userData.sessions || 0;
@@ -2237,11 +2267,14 @@ const AnalyticsModal = ({ isOpen, onClose, isSuperAdmin, activePlayers = [] }) =
     
     // שחקנים לא פעילים
     if (inactiveUsers.length > 0) {
-      items.push(`👻 ${inactiveUsers.length} שחקנים לא נכנסו ב-${days} הימים האחרונים`);
+      items.push(`👻 ${inactiveUsers.length} מתוך ${(activePlayers || []).length} שחקנים ששיחקו בשנה האחרונה לא נכנסו ב-${days} הימים האחרונים`);
+    }
+    if (aggregated.skippedRecords > 0) {
+      items.push(`🧹 ${aggregated.skippedRecords} רשומות ישנות עם מספרים לא תקינים הוסתרו. כדאי לאפס אנליטיקה פעם אחת`);
     }
     
     return items;
-  }, [userList, aggregated, inactiveUsers, days]);
+  }, [userList, aggregated, inactiveUsers, days, activePlayers]);
   
   if (!isSuperAdmin || !isOpen) return null;
   
@@ -5733,8 +5766,10 @@ const HostingTab = ({ hostingSchedule, isAdmin, isSuperAdmin = false, onUpdate, 
 
   // 🗓️ v2.34.05: הוספת כל ימי שני וחמישי של השנה הבאה (ריקים, בלי מארח). לא נוגע באירוחים קיימים.
   const nextScheduleYear = useMemo(() => getHostingTargetYear(hostingSchedule, today), [hostingSchedule, today]);
-  // הכפתור מופיע רק לסופר אדמין, ורק כשצריך: בנובמבר-דצמבר (פתיחת השנה הבאה), או כשהלוח מאחור
-  const showYearButton = isSuperAdmin && (nextScheduleYear <= Number(String(today).slice(0, 4)) || Number(String(today).slice(5, 7)) >= 11);
+  // v2.34.07: הכפתור מופיע לסופר אדמין כל השנה (החלטת רון 15.12.2026). לא יותר משנה אחת קדימה.
+  const showYearButton = isSuperAdmin;
+  // אם כל ימי שני וחמישי של השנה כבר בלוח - הכפתור מראה שהשנה פתוחה ולא מזמין ללחוץ שוב
+  const yearAlreadyOpen = useMemo(() => buildYearHostingSlots(nextScheduleYear, hostingSchedule, today).length === 0, [nextScheduleYear, hostingSchedule, today]);
   const addYearSlots = () => {
     if (!showYearButton) return;
     const slots = buildYearHostingSlots(nextScheduleYear, hostingSchedule, today);
@@ -5778,10 +5813,17 @@ const HostingTab = ({ hostingSchedule, isAdmin, isSuperAdmin = false, onUpdate, 
             </button>
           </div>
           {showYearButton && (
+            yearAlreadyOpen ? (
+              <span title={`כל ימי שני וחמישי של ${nextScheduleYear} כבר בלוח. ב-1.1.${nextScheduleYear} הכפתור יציע את ${nextScheduleYear + 1}`}
+                className="rounded-lg border border-stone-700 bg-stone-900 px-3 py-1.5 text-xs text-stone-400 font-bold">
+                ✓ {nextScheduleYear} פתוחה
+              </span>
+            ) : (
             <button onClick={addYearSlots} title={`הוספת כל ימי שני וחמישי של ${nextScheduleYear} ללוח, ריקים בלי מארח`}
               className="rounded-lg border border-amber-700 bg-stone-900 hover:bg-stone-800 px-3 py-1.5 text-xs text-amber-200 font-bold">
               📅 פתיחת {nextScheduleYear}
             </button>
+            )
           )}
           {isAdmin && (
             <button onClick={() => setShowAddNew(true)}
@@ -13441,6 +13483,14 @@ export default function PokerApp() {
   }, [currentUser]);
   // 📊 ניתוח שימוש (סופר אדמין) - מסך ניתוח שימוש (סופר אדמין)
   const [analyticsModalOpen, setAnalyticsModalOpen] = useState(false);
+  // v2.34.07: "לא פעילים" בניתוח השימוש נספרים רק מתוך מי ששיחק ב-12 החודשים האחרונים
+  const recentPlayers = useMemo(() => {
+    const cutoff = new Date(); cutoff.setFullYear(cutoff.getFullYear() - 1);
+    const key = cutoff.toISOString().slice(0, 10);
+    const names = new Set();
+    allSessions.forEach(s => { if (s && s.date >= key) Object.keys(s.results || {}).forEach(n => names.add(n)); });
+    return players.filter(p => names.has(p));
+  }, [allSessions, players]);
   // 🏆 פופ-אפ ברכת MVP - מופיע פעם אחת לכל סבב
   const [mvpPopupData, setMvpPopupData] = useState(null); // { monthly, quarterly, yearly } או null
   // 🆕 רשימת המנהלים - נטענת מ-Firebase
@@ -15967,9 +16017,9 @@ export default function PokerApp() {
             isAdmin={isAdmin} />
         )}
 
-        <footer className="mt-10 pb-6 text-center text-xs text-stone-600 tracking-[0.15em] uppercase">
-          {sessions.length} מפגשים • {stats.length} שחקנים • עונת {selectedSeason} • 
-          <span className="text-amber-600/60"> BARBUR AI</span>
+        <footer className="mt-10 pb-6 text-center text-xs text-stone-300 tracking-normal">
+          {sessions.length} מפגשים ב-{selectedSeason} • {allSessions.length} מפגשים בסך הכל • {stats.length} שחקנים ב-{selectedSeason} •
+          <span className="text-amber-500 tracking-[0.15em]"> BARBUR AI</span>
           <div className="mt-2 text-[11px] text-stone-100 tracking-normal normal-case font-mono">
             {isSuperAdmin ? `${APP_VERSION} • ${APP_BUILD_TIME} • ${APP_NOTES}` : APP_VERSION}
           </div>
@@ -16333,7 +16383,7 @@ export default function PokerApp() {
         isOpen={analyticsModalOpen}
         onClose={() => setAnalyticsModalOpen(false)}
         isSuperAdmin={isSuperAdmin}
-        activePlayers={players}
+        activePlayers={recentPlayers}
       />
       
       {/* 🏆 פופ-אפ ברכת MVP (מופיע פעם אחת לכל סבב) */}
