@@ -14,9 +14,9 @@ import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, Responsi
 import { Trophy, Upload, Users, TrendingUp, Calendar, Plus, X, Check, AlertCircle, Loader2, Download, RefreshCw, Crown, Skull, Flame, Target, HelpCircle, Maximize2, Filter, LayoutDashboard, Table, BarChart3, History, ChevronDown, ChevronLeft, ChevronRight, Lock, LogOut, Quote, Heart, Search, Trash2, MessageSquare, Sparkles, Image as ImageIcon, Camera, UserPlus, UserMinus, Clock, Bell, ClipboardList, MapPin } from 'lucide-react';
 
 // 🔖 גרסה - מוצגת בתחתית האפליקציה
-const APP_VERSION = 'v2.34.07';
-const APP_BUILD_TIME = '15/12/2026 08:29';
-const APP_NOTES = 'כפתור פתיחת שנה כל השנה + תיקון ניתוח שימוש + שורת מפגשים ברורה';
+const APP_VERSION = 'v2.34.08';
+const APP_BUILD_TIME = '15/12/2026 18:38';
+const APP_NOTES = '181 ציטוטים מ-2026 נוספו מהצ׳אט';
 
 
 // ===== הרשאות מנהל =====
