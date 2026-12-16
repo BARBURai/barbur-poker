@@ -14,9 +14,9 @@ import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, Responsi
 import { Trophy, Upload, Users, TrendingUp, Calendar, Plus, X, Check, AlertCircle, Loader2, Download, RefreshCw, Crown, Skull, Flame, Target, HelpCircle, Maximize2, Filter, LayoutDashboard, Table, BarChart3, History, ChevronDown, ChevronLeft, ChevronRight, Lock, LogOut, Quote, Heart, Search, Trash2, MessageSquare, Sparkles, Image as ImageIcon, Camera, UserPlus, UserMinus, Clock, Bell, ClipboardList, MapPin } from 'lucide-react';
 
 // 🔖 גרסה - מוצגת בתחתית האפליקציה
-const APP_VERSION = 'v2.34.08';
-const APP_BUILD_TIME = '15/12/2026 18:38';
-const APP_NOTES = '181 ציטוטים מ-2026 נוספו מהצ׳אט';
+const APP_VERSION = 'v2.34.09';
+const APP_BUILD_TIME = '16/12/2026 23:00';
+const APP_NOTES = 'כתובת קבועה ליובל מילוא, תומר ושראל, עם Waze ומפות';
 
 
 // ===== הרשאות מנהל =====
@@ -144,6 +144,23 @@ const HOST_COORDS = {
   'הפרדס 37, תל מונד': '32.2549627,34.9226604',
   'הפרדס 37': '32.2549627,34.9226604',
   'הלילך 3, תל מונד': '32.2504000,34.9151100',
+  'הסנונית 13, תל מונד': '32.2505230,34.9220880',
+};
+
+// 🏠 כתובת קבועה למארח (לפי רון, 16.12.2026).
+// משמשת כשבערב האירוח אין כתובת שמורה, וכשבוחרים מארח שאין לו כתובת מאירוח קודם.
+// תצוגה בלבד - לא נכתבת לנתונים עד שמנהל שומר את הערב.
+const PLAYER_DEFAULT_ADDRESSES = {
+  'יובל מילוא': 'הקשת 9, כפר סבא',
+  'תומר': 'הסנונית 13, תל מונד',
+  'שראל': 'גפונוב 7, רמת גן',
+};
+
+// הכתובת להצגה בערב אירוח: הכתובת השמורה בערב, ואם אין - הכתובת הקבועה של המארח
+const getHostAddress = (h) => {
+  if (!h) return null;
+  if (h.address) return h.address;
+  return (h.host && PLAYER_DEFAULT_ADDRESSES[h.host]) || null;
 };
 
 // בונה קישור Google Maps: נ"צ מדויק אם קיים בטבלה, אחרת חיפוש טקסט (fallback)
@@ -5125,14 +5142,14 @@ const RegistrationTab = ({
               <div className="text-sm text-stone-400 mt-1">
                 מארח: <span className="font-bold text-amber-300">{nextSession.host}</span>
               </div>
-              {nextSession.address && (
+              {getHostAddress(nextSession) && (
                 <div className="text-xs text-stone-400 mt-0.5 flex items-center gap-2 flex-wrap">
                   <span className="flex items-center gap-1">
                     <MapPin className="h-3 w-3 text-stone-500" />
-                    {nextSession.address}
+                    {getHostAddress(nextSession)}
                   </span>
                   <a
-                    href={getMapsUrl(nextSession.address)}
+                    href={getMapsUrl(getHostAddress(nextSession))}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1 rounded-md bg-cyan-600/20 hover:bg-cyan-600/40 border border-cyan-600/40 hover:border-cyan-500 px-2 py-0.5 text-cyan-300 hover:text-cyan-200 transition text-[11px] font-bold"
@@ -5141,7 +5158,7 @@ const RegistrationTab = ({
                     🗺️ Maps
                   </a>
                   <a
-                    href={getWazeUrl(nextSession.address)}
+                    href={getWazeUrl(getHostAddress(nextSession))}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1 rounded-md bg-blue-600/20 hover:bg-blue-600/40 border border-blue-600/40 hover:border-blue-500 px-2 py-0.5 text-blue-300 hover:text-blue-200 transition text-[11px] font-bold"
@@ -5701,7 +5718,7 @@ const HostingTab = ({ hostingSchedule, isAdmin, isSuperAdmin = false, onUpdate, 
     setEditingDate(h.date);
     setEditHost(h.host || '');
     setEditNotes(h.notes || '');
-    setEditAddress(h.address || '');
+    setEditAddress(getHostAddress(h) || '');
   };
 
   const saveEdit = () => {
@@ -5851,6 +5868,8 @@ const HostingTab = ({ hostingSchedule, isAdmin, isSuperAdmin = false, onUpdate, 
                     .sort((a, b) => b.date.localeCompare(a.date))[0];
                   if (lastEntry && lastEntry.address) {
                     autoAddress = lastEntry.address;
+                  } else if (PLAYER_DEFAULT_ADDRESSES[selectedHost]) {
+                    autoAddress = PLAYER_DEFAULT_ADDRESSES[selectedHost];
                   }
                 }
                 setNewHost({...newHost, host: selectedHost, address: autoAddress});
@@ -5879,8 +5898,9 @@ const HostingTab = ({ hostingSchedule, isAdmin, isSuperAdmin = false, onUpdate, 
           const dateObj = new Date(h.date);
           const dayNum = dateObj.getDate();
           const monthShort = dateObj.toLocaleDateString('he-IL', { month: 'short' });
-          const mapsUrl = h.address ? getMapsUrl(h.address) : null;
-          const wazeUrl = h.address ? getWazeUrl(h.address) : null;
+          const shownAddress = getHostAddress(h);
+          const mapsUrl = shownAddress ? getMapsUrl(shownAddress) : null;
+          const wazeUrl = shownAddress ? getWazeUrl(shownAddress) : null;
           const isHolidayConflict = h.notes && h.notes.includes('לטיפול');
           return (
             <div key={h.date} className={`border-b border-stone-900 p-4 ${isFuture ? '' : 'opacity-60'} ${
@@ -5903,7 +5923,7 @@ const HostingTab = ({ hostingSchedule, isAdmin, isSuperAdmin = false, onUpdate, 
                         if (lastEntry && lastEntry.address) {
                           setEditAddress(lastEntry.address);
                         } else {
-                          setEditAddress('');
+                          setEditAddress(PLAYER_DEFAULT_ADDRESSES[newHost] || '');
                         }
                       } else if (!newHost) {
                         setEditAddress('');
@@ -5990,9 +6010,9 @@ const HostingTab = ({ hostingSchedule, isAdmin, isSuperAdmin = false, onUpdate, 
                           return null;
                         })()}
                       </div>
-                      {h.address && (
+                      {shownAddress && (
                         <div className="flex items-center gap-2 mt-1">
-                          <span className="text-xs text-stone-400 truncate">📍 {h.address}</span>
+                          <span className="text-xs text-stone-400 truncate">📍 {shownAddress}</span>
                           {mapsUrl && (
                             <a href={mapsUrl} target="_blank" rel="noopener noreferrer"
                               className="flex-shrink-0 inline-flex items-center gap-1 rounded-md bg-cyan-600 hover:bg-cyan-500 px-2 py-0.5 text-[10px] font-bold text-white transition">
@@ -11955,8 +11975,9 @@ const NextHostsCarouselCompact = ({ hostingSchedule, onSeeAll }) => {
           {upcoming.map((h, i) => {
             const date = new Date(h.date);
             const isFirst = i === 0;
-            const mapsUrl = h.address ? getMapsUrl(h.address) : null;
-            const wazeUrl = h.address ? getWazeUrl(h.address) : null;
+            const shownAddress = getHostAddress(h);
+            const mapsUrl = shownAddress ? getMapsUrl(shownAddress) : null;
+            const wazeUrl = shownAddress ? getWazeUrl(shownAddress) : null;
             return (
               <div key={h.date} className="min-w-full snap-center px-1">
                 <div className={`rounded-2xl border ${
@@ -11984,9 +12005,9 @@ const NextHostsCarouselCompact = ({ hostingSchedule, onSeeAll }) => {
                   <div className="text-xs md:text-sm text-stone-300">
                     {h.dayName}, {date.toLocaleDateString('he-IL', { day: '2-digit', month: 'long' })}
                   </div>
-                  {h.address && (
+                  {shownAddress && (
                     <div className="flex items-center justify-center gap-2 mt-2 flex-wrap">
-                      <span className="text-xs text-stone-400">📍 {h.address}</span>
+                      <span className="text-xs text-stone-400">📍 {shownAddress}</span>
                       {mapsUrl && (
                         <a href={mapsUrl} target="_blank" rel="noopener noreferrer"
                           className="inline-flex items-center gap-1 rounded-md bg-cyan-600 hover:bg-cyan-500 px-2 py-0.5 text-[10px] font-bold text-white transition">
