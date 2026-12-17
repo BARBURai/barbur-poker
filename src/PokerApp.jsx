@@ -14,9 +14,9 @@ import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, Responsi
 import { Trophy, Upload, Users, TrendingUp, Calendar, Plus, X, Check, AlertCircle, Loader2, Download, RefreshCw, Crown, Skull, Flame, Target, HelpCircle, Maximize2, Filter, LayoutDashboard, Table, BarChart3, History, ChevronDown, ChevronLeft, ChevronRight, Lock, LogOut, Quote, Heart, Search, Trash2, MessageSquare, Sparkles, Image as ImageIcon, Camera, UserPlus, UserMinus, Clock, Bell, ClipboardList, MapPin } from 'lucide-react';
 
 // 🔖 גרסה - מוצגת בתחתית האפליקציה
-const APP_VERSION = 'v2.34.09';
-const APP_BUILD_TIME = '16/12/2026 23:00';
-const APP_NOTES = 'כתובת קבועה ליובל מילוא, תומר ושראל, עם Waze ומפות';
+const APP_VERSION = 'v2.34.10';
+const APP_BUILD_TIME = '17/12/2026 14:30';
+const APP_NOTES = 'בורר תקופה ואחוז אירוח בסטטיסטיקת האירוח';
 
 
 // ===== הרשאות מנהל =====
@@ -6087,98 +6087,133 @@ const HostingTab = ({ hostingSchedule, isAdmin, isSuperAdmin = false, onUpdate, 
 };
 
 // ===== סטטיסטיקת אירוח =====
-const HostingStats = ({ allSessions, hostingSchedule, isSuperAdmin, onUpdate }) => {
-  const today = getTodayIsrael();
-  const sixMonthsAgo = new Date(Date.now() - 180 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
-  const [rebalancing, setRebalancing] = useState(false);
-  const [rebalanceMsg, setRebalanceMsg] = useState('');
-
-  const recentSessions = (allSessions || []).filter(s => s.date >= sixMonthsAgo && s.date < today);
-  if (recentSessions.length === 0) return (
-    <div className="text-center text-stone-500 py-8 text-sm">אין נתונים מ-6 חודשים אחרונים</div>
-  );
-
+// תקופות לבורר: חצי שנה אחרונה (ברירת מחדל), שנה אחרונה, וכל שנה קלנדרית שיש בה ערבים
+const HOSTING_NOT_COUNTED = ['אלון','אילון'];
+const getHostingPeriodOptions = (allSessions, today) => {
+  const years = [...new Set((allSessions || []).map(s => String(s.date || '').slice(0, 4)).filter(y => /^\d{4}$/.test(y) && y <= today.slice(0, 4)))]
+    .sort((a, b) => b.localeCompare(a));
+  return [
+    { id: 'half', label: 'חצי שנה אחרונה' },
+    { id: 'year', label: 'שנה אחרונה' },
+    ...years.map(y => ({ id: y, label: y })),
+  ];
+};
+const getHostingPeriodRange = (period, today) => {
+  if (period === 'year') return { from: new Date(Date.now() - 365 * 24 * 60 * 60 * 1000).toISOString().split('T')[0], to: today };
+  if (/^\d{4}$/.test(period)) {
+    const end = `${Number(period) + 1}-01-01`;
+    return { from: `${period}-01-01`, to: end < today ? end : today };
+  }
+  return { from: new Date(Date.now() - 180 * 24 * 60 * 60 * 1000).toISOString().split('T')[0], to: today };
+};
+// חישוב הטבלה לתקופה: ערבים ששוחקו בתקופה (עד היום) + כל האירוחים העתידיים בלוח
+const computeHostingStats = (allSessions, hostingSchedule, period, today) => {
+  const { from, to } = getHostingPeriodRange(period, today);
+  const periodSessions = (allSessions || []).filter(s => s.date >= from && s.date < to);
   const attendance = {};
   const hostActual = {};
-  for (const s of recentSessions) {
+  let hostedTotal = 0;
+  for (const s of periodSessions) {
     for (const p of Object.keys(s.results || {})) attendance[p] = (attendance[p] || 0) + 1;
-    if (s.host) hostActual[s.host] = (hostActual[s.host] || 0) + 1;
+    if (s.host) { hostActual[s.host] = (hostActual[s.host] || 0) + 1; hostedTotal++; }
   }
-
   const futureCounts = {};
   for (const h of (hostingSchedule || [])) {
-    if (h.date >= today && h.host && !['אלון','אילון'].includes(h.host))
+    if (h.date >= today && h.host && !HOSTING_NOT_COUNTED.includes(h.host))
       futureCounts[h.host] = (futureCounts[h.host] || 0) + 1;
   }
-
-  const n_past = (hostingSchedule || []).filter(h => h.date >= sixMonthsAgo && h.date < today && h.host && !['אלון','אילון'].includes(h.host)).length;
-  const n_future = (hostingSchedule || []).filter(h => h.date >= today && h.host && !['אלון','אילון'].includes(h.host)).length;
+  const n_past = periodSessions.filter(s => s.host && !HOSTING_NOT_COUNTED.includes(s.host)).length;
+  const n_future = Object.values(futureCounts).reduce((a, b) => a + b, 0);
   const n_total = n_past + n_future;
-
   const activePlayers = Object.keys(attendance).filter(p => attendance[p] >= 2);
   const totalAtt = activePlayers.reduce((sum, p) => sum + attendance[p], 0);
-
   const rows = activePlayers.map(p => {
     const att = attendance[p] || 0;
-    const share = att / totalAtt;
+    const share = totalAtt ? att / totalAtt : 0;
     const hosted = hostActual[p] || 0;
+    const hostShare = hostedTotal ? hosted / hostedTotal : 0;
     const future = futureCounts[p] || 0;
     const total = hosted + future;
     const expected = Math.round(share * n_total * 10) / 10;
     const diff = Math.round((total - expected) * 10) / 10;
-    return { name: p, att, share, hosted, future, total, expected, diff };
+    return { name: p, att, share, hosted, hostShare, future, total, expected, diff };
   }).sort((a, b) => b.att - a.att);
+  return { from, to, sessionsCount: periodSessions.length, hostedTotal, attendance, hostActual, futureCounts, n_past, n_future, n_total, activePlayers, totalAtt, rows };
+};
+// תכנון האיזון לפי התקופה שנבחרה. משנה רק אירוחים יותר מ-60 יום קדימה, כמו קודם
+const planHostingRebalance = (stats, hostingSchedule, today) => {
+  const { attendance, hostActual, futureCounts, n_total, activePlayers, totalAtt } = stats;
+  const cutoffDate = new Date(Date.now() + 60 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+  const playerAddresses = {};
+  for (const h of (hostingSchedule || [])) { if (h.host && h.address) playerAddresses[h.host] = h.address; }
+  const quotas = {};
+  for (const p of activePlayers) {
+    const share = totalAtt ? (attendance[p] || 0) / totalAtt : 0;
+    quotas[p] = Math.max(0, Math.round(share * n_total - (hostActual[p] || 0)));
+  }
+  const currentFutureCounts = { ...futureCounts };
+  const overHosts = new Set(
+    (hostingSchedule || [])
+      .filter(h => h.date > cutoffDate && h.host && !HOSTING_NOT_COUNTED.includes(h.host))
+      .map(h => h.host)
+      .filter(p => (currentFutureCounts[p] || 0) > (quotas[p] || 0) + 1)
+  );
+  const underHosts = activePlayers.filter(p =>
+    (currentFutureCounts[p] || 0) < (quotas[p] || 0) - 1 && playerAddresses[p]
+  );
+  if (overHosts.size === 0 || underHosts.length === 0) return { changes: 0, newSchedule: null, swaps: [] };
+  const newSchedule = (hostingSchedule || []).map(h => ({ ...h }));
+  const swaps = [];
+  for (const slot of newSchedule) {
+    if (slot.date <= cutoffDate || HOSTING_NOT_COUNTED.includes(slot.host) || !overHosts.has(slot.host)) continue;
+    const replacement = underHosts.find(p => p !== slot.host && (currentFutureCounts[p] || 0) < (quotas[p] || 0));
+    if (!replacement) continue;
+    overHosts.delete(slot.host);
+    currentFutureCounts[slot.host] = (currentFutureCounts[slot.host] || 1) - 1;
+    swaps.push({ date: slot.date, from: slot.host, to: replacement });
+    slot.host = replacement;
+    slot.address = playerAddresses[replacement] || '';
+    currentFutureCounts[replacement] = (currentFutureCounts[replacement] || 0) + 1;
+  }
+  return { changes: swaps.length, newSchedule: swaps.length ? newSchedule : null, swaps };
+};
 
-  // איזון ידני — רק לסופר אדמין
+const HostingStats = ({ allSessions, hostingSchedule, isSuperAdmin, onUpdate }) => {
+  const today = getTodayIsrael();
+  const [period, setPeriod] = useState('half');
+  const [rebalancing, setRebalancing] = useState(false);
+  const [rebalanceMsg, setRebalanceMsg] = useState('');
+
+  const periodOptions = getHostingPeriodOptions(allSessions, today);
+  const periodLabel = (periodOptions.find(o => o.id === period) || periodOptions[0]).label;
+  const stats = computeHostingStats(allSessions, hostingSchedule, period, today);
+  const { rows } = stats;
+
+  const periodSelector = (
+    <div className="px-4 py-2 border-b border-stone-800 flex items-center gap-2" dir="rtl">
+      <span className="text-xs text-stone-400 whitespace-nowrap">תקופה:</span>
+      <select value={period}
+        onChange={e => { setPeriod(e.target.value); setRebalanceMsg(''); }}
+        className="flex-1 bg-stone-900 border border-stone-700 rounded-lg px-2 py-1.5 text-xs text-stone-100 font-bold">
+        {periodOptions.map(o => <option key={o.id} value={o.id}>{o.label}</option>)}
+      </select>
+    </div>
+  );
+
+  // איזון ידני — רק לסופר אדמין, לפי התקופה שבבורר
   const handleRebalance = () => {
     if (!onUpdate) return;
     setRebalancing(true);
     setRebalanceMsg('');
     try {
-      const cutoffDate = new Date(Date.now() + 60 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
-      const playerAddresses = {};
-      for (const h of (hostingSchedule || [])) { if (h.host && h.address) playerAddresses[h.host] = h.address; }
-
-      const quotas = {};
-      for (const p of activePlayers) {
-        const share = (attendance[p] || 0) / totalAtt;
-        quotas[p] = Math.max(0, Math.round(share * n_total - (hostActual[p] || 0)));
-      }
-
-      const currentFutureCounts = { ...futureCounts };
-      const overHosts = new Set(
-        (hostingSchedule || [])
-          .filter(h => h.date > cutoffDate && h.host && !['אלון','אילון'].includes(h.host))
-          .map(h => h.host)
-          .filter(p => (currentFutureCounts[p] || 0) > (quotas[p] || 0) + 1)
-      );
-      const underHosts = activePlayers.filter(p =>
-        (currentFutureCounts[p] || 0) < (quotas[p] || 0) - 1 && playerAddresses[p]
-      );
-
-      if (overHosts.size === 0 || underHosts.length === 0) {
-        setRebalanceMsg('✅ הלוח מאוזן — אין צורך בשינויים');
-        setRebalancing(false);
-        return;
-      }
-
-      const newSchedule = (hostingSchedule || []).map(h => ({ ...h }));
-      let changes = 0;
-      for (const slot of newSchedule) {
-        if (slot.date <= cutoffDate || ['אלון','אילון'].includes(slot.host) || !overHosts.has(slot.host)) continue;
-        const replacement = underHosts.find(p => p !== slot.host && (currentFutureCounts[p] || 0) < (quotas[p] || 0));
-        if (!replacement) continue;
-        overHosts.delete(slot.host);
-        currentFutureCounts[slot.host] = (currentFutureCounts[slot.host] || 1) - 1;
-        slot.host = replacement;
-        slot.address = playerAddresses[replacement] || '';
-        currentFutureCounts[replacement] = (currentFutureCounts[replacement] || 0) + 1;
-        changes++;
-      }
-
-      if (changes > 0) {
-        onUpdate(newSchedule);
-        setRebalanceMsg(`✅ בוצעו ${changes} החלפות`);
+      const plan = planHostingRebalance(stats, hostingSchedule, today);
+      if (plan.changes > 0) {
+        if (period !== 'half' && !window.confirm(`האיזון לפי ${periodLabel} יחליף ${plan.changes} מארחים בלוח העתידי. להמשיך?`)) {
+          setRebalancing(false);
+          return;
+        }
+        onUpdate(plan.newSchedule);
+        setRebalanceMsg(`✅ בוצעו ${plan.changes} החלפות (לפי ${periodLabel})`);
       } else {
         setRebalanceMsg('✅ הלוח מאוזן — אין צורך בשינויים');
       }
@@ -6193,9 +6228,10 @@ const HostingStats = ({ allSessions, hostingSchedule, isSuperAdmin, onUpdate }) 
       <div className="px-4 py-3 border-b border-stone-800 bg-stone-900/40 flex items-center justify-between">
         <div>
           <div className="text-sm font-bold text-emerald-300">📊 סטטיסטיקת אירוח</div>
-          <div className="text-xs text-stone-500 mt-0.5">בסיס: 6 חודשים אחורה | % נוכחות מול % אירוח</div>
+          <div className="text-xs text-stone-500 mt-0.5">בסיס: {periodLabel} + האירוחים העתידיים בלוח</div>
+          {isSuperAdmin && <div className="text-xs text-stone-500">האיזון יחושב לפי: {periodLabel}</div>}
         </div>
-        {isSuperAdmin && (
+        {isSuperAdmin && rows.length > 0 && (
           <div className="flex flex-col items-end gap-1">
             <button
               onClick={handleRebalance}
@@ -6207,14 +6243,19 @@ const HostingStats = ({ allSessions, hostingSchedule, isSuperAdmin, onUpdate }) 
           </div>
         )}
       </div>
+      {periodSelector}
+      {rows.length === 0 ? (
+        <div className="text-center text-stone-500 py-8 text-sm">אין נתונים לתקופה הזו</div>
+      ) : (<>
       <div className="overflow-x-auto">
         <table className="w-full text-xs" dir="rtl">
           <thead>
             <tr className="bg-stone-900/60 text-stone-400 border-b border-stone-800">
               <th className="px-3 py-2.5 text-right font-bold">שחקן</th>
               <th className="px-3 py-2.5 text-center font-bold">נוכח</th>
-              <th className="px-3 py-2.5 text-center font-bold">%</th>
+              <th className="px-3 py-2.5 text-center font-bold">% נוכחות</th>
               <th className="px-3 py-2.5 text-center font-bold">ארח</th>
+              <th className="px-3 py-2.5 text-center font-bold">% אירוח</th>
               <th className="px-3 py-2.5 text-center font-bold">עתיד</th>
               <th className="px-3 py-2.5 text-center font-bold">סה"כ</th>
               <th className="px-3 py-2.5 text-center font-bold">צפוי</th>
@@ -6228,6 +6269,7 @@ const HostingStats = ({ allSessions, hostingSchedule, isSuperAdmin, onUpdate }) 
                 <td className="px-3 py-2 text-center text-stone-300 tabular-nums">{row.att}</td>
                 <td className="px-3 py-2 text-center text-stone-400 tabular-nums">{Math.round(row.share * 100)}%</td>
                 <td className="px-3 py-2 text-center text-stone-300 tabular-nums">{row.hosted}</td>
+                <td className="px-3 py-2 text-center text-stone-400 tabular-nums">{Math.round(row.hostShare * 100)}%</td>
                 <td className="px-3 py-2 text-center text-stone-400 tabular-nums">{row.future}</td>
                 <td className="px-3 py-2 text-center font-bold text-stone-100 tabular-nums">{row.total}</td>
                 <td className="px-3 py-2 text-center text-stone-400 tabular-nums">{row.expected}</td>
@@ -6245,11 +6287,15 @@ const HostingStats = ({ allSessions, hostingSchedule, isSuperAdmin, onUpdate }) 
           </tbody>
         </table>
       </div>
+      <div className="px-4 py-2 border-t border-stone-800 text-xs text-stone-500">
+        {stats.sessionsCount} ערבים בתקופה, {stats.hostedTotal} עם מארח רשום. % אירוח מתוך כל האירוחים בתקופה.
+      </div>
       <div className="px-4 py-2 border-t border-stone-800 flex gap-4 text-xs text-stone-500">
         <span><span className="inline-block w-2 h-2 rounded-full bg-rose-500 mr-1"></span>יותר מדי</span>
         <span><span className="inline-block w-2 h-2 rounded-full bg-blue-500 mr-1"></span>פחות מדי</span>
         <span><span className="inline-block w-2 h-2 rounded-full bg-emerald-500 mr-1"></span>מאוזן</span>
       </div>
+      </>)}
     </div>
   );
 };
