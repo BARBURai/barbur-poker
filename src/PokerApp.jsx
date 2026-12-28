@@ -14,9 +14,9 @@ import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, Responsi
 import { Trophy, Upload, Users, TrendingUp, Calendar, Plus, X, Check, AlertCircle, Loader2, Download, RefreshCw, Crown, Skull, Flame, Target, HelpCircle, Maximize2, Filter, LayoutDashboard, Table, BarChart3, History, ChevronDown, ChevronLeft, ChevronRight, Lock, LogOut, Quote, Heart, Search, Trash2, MessageSquare, Sparkles, Image as ImageIcon, Camera, UserPlus, UserMinus, Clock, Bell, ClipboardList, MapPin } from 'lucide-react';
 
 // 🔖 גרסה - מוצגת בתחתית האפליקציה
-const APP_VERSION = 'v2.34.09';
-const APP_BUILD_TIME = '16/12/2026 23:00';
-const APP_NOTES = 'כתובת קבועה ליובל מילוא, תומר ושראל, עם Waze ומפות';
+const APP_VERSION = 'v2.34.11';
+const APP_BUILD_TIME = '28/12/2026 23:00';
+const APP_NOTES = 'כפתור סגור ערב בניהול ערב חי - סוגר ומנקה את הערב אחרי השמירה';
 
 
 // ===== הרשאות מנהל =====
@@ -9442,7 +9442,7 @@ const LiveBroadcastViewer = ({ broadcast, onClose, currentUser }) => {
   );
 };
 
-const LiveSessionModal = ({ isOpen, onClose, onSave, players, currentSeason, adminName, registration }) => {
+const LiveSessionModal = ({ isOpen, onClose, onSave, players, currentSeason, adminName, registration, allSessions = [] }) => {
   const [sessionDate, setSessionDate] = useState(new Date().toISOString().split('T')[0]);
   const [host, setHost] = useState('');
   const [participants, setParticipants] = useState([]); // [{name, buyIns: 1}]
@@ -9455,6 +9455,7 @@ const LiveSessionModal = ({ isOpen, onClose, onSave, players, currentSeason, adm
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false); // מודל אישור איפוס
   const [hasLoadedSaved, setHasLoadedSaved] = useState(false);
   const [savedEvening, setSavedEvening] = useState(false); // האם הערב כבר נשמר
+  const [closeEveningConfirmOpen, setCloseEveningConfirmOpen] = useState(false); // 🔒 v2.34.11: אישור סגירת ערב
   // 💸 העברת אירוח
   const [hostingRecipient, setHostingRecipient] = useState('');
   const [hostingAmount, setHostingAmount] = useState(50);
@@ -9472,11 +9473,12 @@ const LiveSessionModal = ({ isOpen, onClose, onSave, players, currentSeason, adm
   // שמירה אוטומטית של מצב הערב לאחסון מקומי בדפדפן
   useEffect(() => {
     if (!isOpen || !hasLoadedSaved) return;
-    const state = { sessionDate, host, participants, closing, finalChips };
+    // 🔒 v2.34.11: savedEvening נשמר גם הוא - כדי שערב שנשמר לא ייראה שוב כ"לא נשמר" כשפותחים מחדש
+    const state = { sessionDate, host, participants, closing, finalChips, savedEvening };
     try {
       window.localStorage.setItem(LIVE_SESSION_KEY, JSON.stringify(state));
     } catch {}
-  }, [sessionDate, host, participants, closing, finalChips, isOpen, hasLoadedSaved]);
+  }, [sessionDate, host, participants, closing, finalChips, savedEvening, isOpen, hasLoadedSaved]);
 
   // טעינת מצב שמור כשפותחים
   useEffect(() => {
@@ -9491,6 +9493,15 @@ const LiveSessionModal = ({ isOpen, onClose, onSave, players, currentSeason, adm
           setParticipants(state.participants);
           setClosing(!!state.closing);
           setFinalChips(state.finalChips || {});
+          // 🔒 v2.34.11: ערב שנשמר נשאר מסומן כנשמר.
+          // שאריות מגרסאות קודמות (בלי הדגל): אם כבר יש ערב שמור באותו תאריך שעודכן בלייב, עם אותם שחקנים - הוא נשמר
+          let wasSaved = !!state.savedEvening;
+          if (!wasSaved && state.sessionDate) {
+            const names = state.participants.map(p => p.name).sort().join('|');
+            wasSaved = (allSessions || []).some(s => s && s.date === state.sessionDate && s.liveTracked
+              && Object.keys(s.results || {}).sort().join('|') === names);
+          }
+          setSavedEvening(wasSaved);
         }
       }
     } catch {}
@@ -9513,6 +9524,7 @@ const LiveSessionModal = ({ isOpen, onClose, onSave, players, currentSeason, adm
   useEffect(() => {
     if (!isOpen) return;
     if (isTestEvening) return;
+    if (savedEvening) return; // 🔒 v2.34.11: ערב שכבר נשמר לא משודר שוב
     if (participants.length === 0) return;
     
     const broadcast = {
@@ -9527,11 +9539,11 @@ const LiveSessionModal = ({ isOpen, onClose, onSave, players, currentSeason, adm
     };
     
     saveLiveBroadcast(broadcast).catch(() => {});
-  }, [participants, host, sessionDate, isOpen, isTestEvening, adminName, currentSeason, broadcastTestMode]);
+  }, [participants, host, sessionDate, isOpen, isTestEvening, savedEvening, adminName, currentSeason, broadcastTestMode]);
   
   // 📡 שידור מחדש בפתיחה - גם אם הנתונים זהים (למקרה של סגירה בטעות וחזרה)
   useEffect(() => {
-    if (!isOpen || isTestEvening || participants.length === 0) return;
+    if (!isOpen || isTestEvening || savedEvening || participants.length === 0) return;
     
     const broadcast = {
       active: true,
@@ -9568,7 +9580,28 @@ const LiveSessionModal = ({ isOpen, onClose, onSave, players, currentSeason, adm
     // 🔧 v2.33.36: איפוס שדות אירוח שלא נוקו בעבר וגרמו לבאגים בערב הבא
     setHostingRecipient('');
     setHostingAmount(50);
+    // 🔒 v2.34.11: גם דגלי ניסיון וחלונות פתוחים - כדי שלא יעברו לערב הבא
+    setIsTestEvening(false);
+    setBroadcastTestMode(false);
+    setEarlyCloseModal(null);
+    setSettlementOpen(false);
+    setPlayerSearch('');
     try { window.localStorage.removeItem(LIVE_SESSION_KEY); } catch {}
+  };
+
+  // 🔒 v2.34.11: סגור ערב - אחרי שהערב נשמר: מנקה את כל ניהול הערב במכשיר, מכבה שידור חי וסוגר.
+  // לא נוגע בערב השמור, בהיסטוריה, באירוחים, ברישום או בתזכורות התשלום.
+  const handleCloseEvening = () => {
+    if (!savedEvening) return;
+    setCloseEveningConfirmOpen(true);
+  };
+
+  const handleConfirmCloseEvening = () => {
+    reset();
+    setCloseEveningConfirmOpen(false);
+    clearLiveBroadcast().catch(() => {});
+    setHasLoadedSaved(false);
+    onClose();
   };
 
   const handleClose = () => {
@@ -9793,7 +9826,14 @@ const LiveSessionModal = ({ isOpen, onClose, onSave, players, currentSeason, adm
             </div>
           </div>
           <div className="flex items-center gap-2">
-            {hasActiveSession && !closing && (
+            {hasActiveSession && savedEvening && (
+              <button onClick={handleCloseEvening}
+                className="rounded-lg border border-emerald-600/70 bg-emerald-700/40 px-3 py-2 text-xs text-emerald-100 hover:bg-emerald-600/60 transition flex items-center gap-1.5 font-bold" title="הערב נשמר - סגירה וניקוי של ניהול הערב">
+                <Lock className="h-4 w-4" />
+                <span>סגור ערב</span>
+              </button>
+            )}
+            {hasActiveSession && !closing && !savedEvening && (
               <button onClick={handleStartFresh}
                 className="rounded-lg border border-rose-800/60 bg-rose-950/30 px-3 py-2 text-xs text-rose-300 hover:bg-rose-900/50 hover:border-rose-700 transition flex items-center gap-1.5 font-bold" title="התחל ערב מחדש - מחיקת כל הנתונים">
                 <Trash2 className="h-4 w-4" />
@@ -9811,7 +9851,13 @@ const LiveSessionModal = ({ isOpen, onClose, onSave, players, currentSeason, adm
         <div className="p-6 space-y-4">
           {!closing && (
             <>
-              {hasActiveSession && (
+              {hasActiveSession && savedEvening && (
+                <div className="rounded-xl bg-emerald-950/40 border border-emerald-700/60 p-3 text-xs text-emerald-200 flex items-center gap-2">
+                  <Check className="h-3.5 w-3.5 flex-shrink-0" />
+                  <span>הערב הזה כבר נשמר. כדי לנקות את ניהול הערב, לחץ למעלה על "סגור ערב".</span>
+                </div>
+              )}
+              {hasActiveSession && !savedEvening && (
                 <div className="rounded-xl bg-blue-950/30 border border-blue-800/50 p-3 text-xs text-blue-300 flex items-center gap-2">
                   <Check className="h-3.5 w-3.5 flex-shrink-0" />
                   <span>נשמר אוטומטית. אפשר לצאת ולחזור מתי שתרצה - הכל יישאר.</span>
@@ -10210,6 +10256,12 @@ const LiveSessionModal = ({ isOpen, onClose, onSave, players, currentSeason, adm
                   </button>
                 )}
                 
+                {savedEvening && (
+                  <button onClick={handleCloseEvening}
+                    className="w-full rounded-lg bg-gradient-to-br from-stone-200 to-stone-300 px-4 py-3 font-extrabold text-stone-900 hover:from-white shadow-lg flex items-center justify-center gap-2">
+                    <Lock className="h-4 w-4" /> סגור ערב
+                  </button>
+                )}
                 <div className="flex gap-2">
                   <button onClick={() => setClosing(false)} className="flex-1 rounded-lg border border-stone-700 bg-stone-900 px-4 py-3 text-stone-300">חזור</button>
                   <button onClick={handleFinalSave} disabled={!isBalanced || savedEvening}
@@ -10344,6 +10396,37 @@ const LiveSessionModal = ({ isOpen, onClose, onSave, players, currentSeason, adm
         totalPot={totalPot}
         onSaveEvening={handleSaveFromSettlement}
         alreadySaved={savedEvening} />
+
+      {/* 🔒 v2.34.11: מודל אישור סגירת ערב */}
+      {closeEveningConfirmOpen && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4" onClick={() => setCloseEveningConfirmOpen(false)}>
+          <div className="relative w-full max-w-sm rounded-2xl border-2 border-emerald-700/60 bg-gradient-to-br from-stone-900 to-stone-950 p-6 shadow-2xl"
+            onClick={e => e.stopPropagation()} dir="rtl">
+            <div className="flex flex-col items-center text-center mb-4">
+              <div className="rounded-full bg-emerald-900/30 border border-emerald-700/50 p-3 mb-3">
+                <Lock className="h-8 w-8 text-emerald-300" />
+              </div>
+              <h3 className="text-lg font-extrabold text-emerald-200 mb-2">לסגור את הערב?</h3>
+              <p className="text-sm text-stone-300 leading-relaxed">
+                הערב כבר נשמר, והתוצאות נשארות בהיסטוריה.
+                <br/>
+                ניהול הערב יתנקה (קניות, צ׳יפים, מארח) והשידור החי ייסגר.
+              </p>
+            </div>
+            <div className="flex gap-2">
+              <button onClick={() => setCloseEveningConfirmOpen(false)}
+                className="flex-1 rounded-lg border border-stone-700 bg-stone-900 py-2.5 text-sm font-bold text-stone-300 hover:bg-stone-800">
+                ביטול
+              </button>
+              <button onClick={handleConfirmCloseEvening}
+                className="flex-1 rounded-lg bg-gradient-to-br from-emerald-600 to-emerald-700 py-2.5 text-sm font-bold text-white hover:from-emerald-500 shadow-lg shadow-emerald-900/40 flex items-center justify-center gap-2">
+                <Lock className="h-4 w-4" />
+                כן, סגור ערב
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* מודל אישור איפוס */}
       {resetConfirmOpen && (
@@ -16360,7 +16443,7 @@ export default function PokerApp() {
         onSave={handleSaveSession} players={sortedPlayers} currentSeason={selectedSeason} adminName={currentUser} />
       
       <LiveSessionModal isOpen={liveModalOpen} onClose={() => setLiveModalOpen(false)}
-        onSave={handleSaveSession} players={sortedActivePlayers} currentSeason={selectedSeason} adminName={currentUser} registration={registration} />
+        onSave={handleSaveSession} players={sortedActivePlayers} currentSeason={selectedSeason} adminName={currentUser} registration={registration} allSessions={allSessions} />
       
       {/* 🔒 מודל ניהול נעילות מכשירים (אדמין בלבד) */}
       <DeviceLocksManager
