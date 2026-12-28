@@ -9474,11 +9474,12 @@ const LiveSessionModal = ({ isOpen, onClose, onSave, players, currentSeason, adm
   useEffect(() => {
     if (!isOpen || !hasLoadedSaved) return;
     // 🔒 v2.34.11: savedEvening נשמר גם הוא - כדי שערב שנשמר לא ייראה שוב כ"לא נשמר" כשפותחים מחדש
-    const state = { sessionDate, host, participants, closing, finalChips, savedEvening };
+    // 🔒 v2.34.11: גם סכום האירוח וסימון ערב ניסיון - כדי שלא יתאפסו אם האפליקציה נטענת מחדש באמצע ערב
+    const state = { sessionDate, host, participants, closing, finalChips, savedEvening, hostingAmount, isTestEvening };
     try {
       window.localStorage.setItem(LIVE_SESSION_KEY, JSON.stringify(state));
     } catch {}
-  }, [sessionDate, host, participants, closing, finalChips, savedEvening, isOpen, hasLoadedSaved]);
+  }, [sessionDate, host, participants, closing, finalChips, savedEvening, hostingAmount, isTestEvening, isOpen, hasLoadedSaved]);
 
   // טעינת מצב שמור כשפותחים
   useEffect(() => {
@@ -9502,6 +9503,8 @@ const LiveSessionModal = ({ isOpen, onClose, onSave, players, currentSeason, adm
               && Object.keys(s.results || {}).sort().join('|') === names);
           }
           setSavedEvening(wasSaved);
+          if (typeof state.hostingAmount === 'number') setHostingAmount(state.hostingAmount);
+          if (typeof state.isTestEvening === 'boolean') setIsTestEvening(state.isTestEvening);
         }
       }
     } catch {}
