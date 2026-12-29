@@ -16,7 +16,7 @@ import { Trophy, Upload, Users, TrendingUp, Calendar, Plus, X, Check, AlertCircl
 // 🔖 גרסה - מוצגת בתחתית האפליקציה
 const APP_VERSION = 'v2.34.11';
 const APP_BUILD_TIME = '28/12/2026 23:00';
-const APP_NOTES = 'כפתור סגור ערב בניהול ערב חי - סוגר ומנקה את הערב אחרי השמירה';
+const APP_NOTES = 'כפתור סגור ערב בניהול ערב חי | תיקון ערב שנשמר בהיסטוריה (סופר אדמין)';
 
 
 // ===== הרשאות מנהל =====
@@ -3288,9 +3288,30 @@ const AddSessionModal = ({ isOpen, onClose, onSave, players, currentSeason, admi
 };
 
 // ===== היסטוריה =====
-const SessionHistory = ({ sessions, onDelete, isAdmin }) => {
+const SessionHistory = ({ sessions, onDelete, isAdmin, onEdit }) => {
   const sorted = [...sessions].sort((a, b) => new Date(b.date) - new Date(a.date));
   const [expandedIdx, setExpandedIdx] = useState(null);
+  // ✏️ v2.34.11: תיקון ערב שכבר נשמר - סופר אדמין בלבד (onEdit מועבר רק לסופר אדמין)
+  const [editing, setEditing] = useState(null); // { date, season, results: {name: string}, pot: string }
+  const [editSaving, setEditSaving] = useState(false);
+  const startEdit = (s) => {
+    const results = {};
+    Object.entries(s.results || {}).forEach(([n, v]) => { results[n] = String(v); });
+    setEditing({ date: s.date, season: getSessionSeason(s), results, pot: String(s.pot ?? '') });
+  };
+  const editSum = editing ? Object.values(editing.results).reduce((t, v) => t + (Number(v) || 0), 0) : 0;
+  const editValid = editing && Object.values(editing.results).every(v => v !== '' && !isNaN(Number(v))) && Math.abs(editSum) < 0.01
+    && editing.pot !== '' && !isNaN(Number(editing.pot)) && Number(editing.pot) >= 0;
+  const saveEdit = async () => {
+    if (!editValid || editSaving) return;
+    if (!confirm(`לשמור את התיקון לערב ${new Date(editing.date).toLocaleDateString('he-IL')}? התוצאות הקודמות של הערב הזה יוחלפו.`)) return;
+    const results = {};
+    Object.entries(editing.results).forEach(([n, v]) => { results[n] = Number(v); });
+    setEditSaving(true);
+    const ok = await onEdit(editing.date, editing.season, results, Number(editing.pot));
+    setEditSaving(false);
+    if (ok) setEditing(null);
+  };
   return (
     <div className="rounded-2xl border border-stone-800 bg-stone-950/50 backdrop-blur">
       <div className="border-b border-stone-800 bg-gradient-to-r from-amber-950/40 to-stone-900/40 px-6 py-4">
@@ -3335,6 +3356,45 @@ const SessionHistory = ({ sessions, onDelete, isAdmin }) => {
                 {loser && <span>💀 <span className="text-rose-300 font-bold">{loser[0]}</span> <span className="text-rose-400 tabular-nums">{loser[1]}</span></span>}
               </div>
               </div>
+              {isExpanded && onEdit && !(editing && editing.date === s.date) && (
+                <div className="px-4 pt-2">
+                  <button onClick={(e) => { e.stopPropagation(); startEdit(s); }}
+                    className="w-full rounded-lg border border-amber-700/60 bg-amber-950/30 px-3 py-2 text-xs font-bold text-amber-200 hover:bg-amber-900/40">
+                    ✏️ תיקון ערב (סופר אדמין)
+                  </button>
+                </div>
+              )}
+              {isExpanded && onEdit && editing && editing.date === s.date && (
+                <div className="px-4 pb-4 pt-2 border-t border-amber-900/40 bg-amber-950/10" onClick={e => e.stopPropagation()}>
+                  <div className="text-xs text-amber-300 mb-2 font-bold">תיקון תוצאות (רווח/הפסד לכל שחקן). הסכום חייב להיות 0.</div>
+                  <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
+                    {Object.keys(editing.results).map(name => (
+                      <label key={name} className="rounded-lg bg-stone-900/60 border border-stone-700/50 px-3 py-2 flex items-center justify-between gap-2">
+                        <span className="text-sm font-bold text-stone-200">{name}</span>
+                        <input type="number" value={editing.results[name]}
+                          onChange={e => setEditing({ ...editing, results: { ...editing.results, [name]: e.target.value } })}
+                          className="w-20 rounded border border-stone-700 bg-stone-800 px-2 py-1 text-white text-center text-sm tabular-nums" />
+                      </label>
+                    ))}
+                  </div>
+                  <div className="mt-2 flex items-center justify-between gap-2 flex-wrap">
+                    <label className="text-xs text-stone-400 flex items-center gap-2">קופה:
+                      <input type="number" value={editing.pot} onChange={e => setEditing({ ...editing, pot: e.target.value })}
+                        className="w-20 rounded border border-stone-700 bg-stone-800 px-2 py-1 text-white text-center text-sm tabular-nums" />
+                    </label>
+                    <span className={`text-xs font-bold ${Math.abs(editSum) < 0.01 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                      {Math.abs(editSum) < 0.01 ? '✓ מאוזן' : `✗ פער של ${editSum > 0 ? '+' : ''}${editSum}`}
+                    </span>
+                  </div>
+                  <div className="mt-3 flex gap-2">
+                    <button onClick={() => setEditing(null)} className="flex-1 rounded-lg border border-stone-700 bg-stone-900 px-3 py-2 text-sm text-stone-300">ביטול תיקון</button>
+                    <button onClick={saveEdit} disabled={!editValid || editSaving}
+                      className="flex-1 rounded-lg bg-gradient-to-br from-amber-600 to-amber-700 px-3 py-2 text-sm font-bold text-white disabled:opacity-50">
+                      {editSaving ? 'שומר...' : 'שמור תיקון'}
+                    </button>
+                  </div>
+                </div>
+              )}
               {isExpanded && (
                 <div className="px-4 pb-4 pt-1 border-t border-stone-900/50 bg-stone-950/40">
                   <div className="text-xs text-stone-500 mb-2 font-bold">כל השחקנים במפגש:</div>
@@ -15102,6 +15162,35 @@ export default function PokerApp() {
     setPaymentReminders(loadPaymentReminders());
   };
 
+  // ✏️ v2.34.11: תיקון ערב שכבר נשמר (סופר אדמין בלבד, מתוך ההיסטוריה).
+  // טוען קודם את הנתונים העדכניים מ-Firestore, כדי שתיקון ממכשיר עם נתונים ישנים לא ימחק ערבים שנשמרו בינתיים.
+  // מחליף רק את התוצאות והקופה של אותו ערב, במקומו ברשימה. שאר השדות (מארח, תשלום אירוח, מי הוסיף) נשארים.
+  const handleEditSessionResults = async (date, season, results, pot) => {
+    if (!isSuperAdmin) return false;
+    let fresh = null;
+    try { fresh = await loadState(STORAGE_KEY); } catch (e) { fresh = null; }
+    if (!fresh || !Array.isArray(fresh.sessions)) { alert('לא הצלחתי לטעון את הנתונים העדכניים. התיקון לא נשמר, נסה שוב.'); return false; }
+    const keyOf = (s) => `${s.date}_${getSessionSeason(s)}`;
+    const firestoreSessions = fresh.sessions.filter(s => (getSessionSeason(s)) >= 2026);
+    const savedKeys = new Set(firestoreSessions.map(keyOf));
+    const historyOnly = ALL_INITIAL_SESSIONS.filter(s => !savedKeys.has(keyOf(s)));
+    const freshAll = [...historyOnly, ...firestoreSessions];
+    const target = `${date}_${season}`;
+    if (!freshAll.some(s => keyOf(s) === target)) { alert('הערב הזה לא נמצא בנתונים העדכניים. התיקון לא נשמר.'); return false; }
+    const updated = freshAll.map(s => keyOf(s) === target
+      ? { ...s, results, pot, editedBy: currentUser, editedAt: new Date().toISOString() }
+      : s);
+    const freshPlayers = Array.isArray(fresh.players) ? fresh.players : players;
+    const freshHosting = Array.isArray(fresh.hostingSchedule) ? fresh.hostingSchedule : hostingSchedule;
+    const freshPhones = fresh.phones && typeof fresh.phones === 'object' ? fresh.phones : phones;
+    setAllSessions(updated);
+    setPlayers(freshPlayers);
+    setHostingSchedule(freshHosting);
+    setPhones(freshPhones);
+    await persistSessions(updated, freshPlayers, freshHosting, freshPhones);
+    return true;
+  };
+
   const handleDeleteSession = async (date) => {
     const updated = allSessions.filter(s => !(s.date === date && (getSessionSeason(s)) === selectedSeason));
     setAllSessions(updated);
@@ -16097,7 +16186,7 @@ export default function PokerApp() {
           </div>
         )}
 
-        {tab === 'history' && can('deleteSession') && <SessionHistory sessions={sessions} onDelete={handleDeleteSession} isAdmin={isAdmin} />}
+        {tab === 'history' && can('deleteSession') && <SessionHistory sessions={sessions} onDelete={handleDeleteSession} isAdmin={isAdmin} onEdit={isSuperAdmin ? handleEditSessionResults : undefined} />}
 
         {tab === 'gallery' && (
           <GalleryTab 
